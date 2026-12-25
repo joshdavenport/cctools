@@ -1,0 +1,403 @@
+namespace ccrender
+
+// Every test drives the CLI: arguments, files and standard input in; stdout, stderr and exit code out.
+
+const S1: str = "11111111-aaaa-4000-8000-000000000001"
+const S2: str = "22222222-bbbb-4000-8000-000000000002"
+const M1: str = "3f9a1c2e-1111-4000-8000-000000000001"
+const M2: str = "b01d77aa-2222-4000-8000-000000000002"
+const M3: str = "c0ffee00-3333-4000-8000-000000000003"
+
+/// A terminal 50 columns wide.
+layer Narrow: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { std.sys.Winsize { rows: 24, cols: 50, x_pixels: 0, y_pixels: 0 } }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } { () }
+}
+
+/// A machine in memory, on UTC, with captured output and no input.
+bundle TestHost = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, Narrow }
+
+struct Ran { code: u8, out: str, err: str }
+
+fn ran(args: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Env.Test.set("HOME", "/home/jo")
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = run(args)
+    Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+/// What `input` on standard input renders as, 60 columns wide.
+fn piped(input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(input)
+    ran(["--width", "60"])?.out
+}
+
+/// A JSONL record: `body` is everything between the shared leading and trailing fields.
+fn rec(id: str, ts: str, body: str) -> str {
+    "{\"isSidechain\":false,$body,\"uuid\":\"$id\",\"timestamp\":\"$ts\",\"cwd\":\"/home/jo/src/app\",\"sessionId\":\"$S1\"}\n"
+}
+
+fn human(id: str, ts: str, text: str) -> str {
+    rec(id, ts, "\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$text\"},\"origin\":{\"kind\":\"human\"}")
+}
+
+/// One line of the reply `msg`, which Claude Code writes one block at a time.
+fn part(msg: str, id: str, ts: str, block: str) -> str {
+    rec(id, ts, "\"message\":{\"id\":\"$msg\",\"model\":\"claude-opus-5-6\",\"role\":\"assistant\",\"content\":[$block],\"usage\":{\"input_tokens\":2000,\"cache_creation_input_tokens\":10000,\"cache_read_input_tokens\":200400,\"output_tokens\":999}},\"type\":\"assistant\"")
+}
+
+fn said(msg: str, id: str, ts: str, text: str) -> str { part(msg, id, ts, "{\"type\":\"text\",\"text\":\"$text\"}") }
+
+/// A question and its answer.
+fn exchange() -> str {
+    let text = human(M1, "2026-12-20T14:02:00.000Z", "fix the \\\"parser\\\"\\n\\nplease")
+    text.push(said("msg_1", M2, "2026-12-20T14:03:00.000Z", "The parser drops the last line."))
+    text
+}
+
+const EXCHANGE: str = r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:02  3f9a1c2e
+  fix the "parser"
+
+  please
+
+Claude  14:03  b01d77aa  opus-5-6  212k tokens
+  The parser drops the last line.
+"#
+
+test "prints the conversation in a file, or on standard input" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["--width", "60", "/s.jsonl"])?
+        assert r.err == ""
+        assert r.out == EXCHANGE
+        assert r.code == 0
+        assert piped(exchange())? == EXCHANGE
+    }
+}
+
+test "lines of one reply are one message, with the first line's time and ID" {
+    provide { TestHost } {
+        let text = said("msg_1", M1, "2026-12-20T14:03:00.000Z", "Running the tests.")
+        text.push(part("msg_1", "aaaaaaaa-1", "2026-12-20T14:04:00.000Z", r#"{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"just test"}}"#))
+        text.push(rec("aaaaaaaa-2", "2026-12-20T14:05:00.000Z", r#""type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"hidden"}]}"#))
+        text.push(human(M3, "2026-12-20T14:06:00.000Z", "hurry up"))
+        text.push(said("msg_1", M2, "2026-12-20T14:07:00.000Z", "They pass."))
+        assert piped(text)? == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+Claude  14:03  3f9a1c2e  opus-5-6  212k tokens
+  Running the tests.
+
+  They pass.
+
+You  14:06  c0ffee00
+  hurry up
+"#
+    }
+}
+
+test "a new title bar whenever the session changes, in input order" {
+    provide { TestHost } {
+        let one = human(M1, "2026-12-20T14:02:00.000Z", "one")
+        let two = human(M2, "2026-12-05T09:00:00.000Z", "two").replace(S1, S2).replace("/home/jo/src/app", "/opt/tool")
+        let three = human(M3, "2026-12-20T14:08:00.000Z", "three")
+        std.sys.write_text("/1.jsonl", one)?
+        std.sys.write_text("/2.jsonl", two)?
+        std.sys.write_text("/3.jsonl", three)?
+        let expected = r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:02  3f9a1c2e
+  one
+
+━━ /opt/tool · 5 Dec 2026 · session 22222222 ━━━━━━━━━━━━━━━
+
+You  09:00  b01d77aa
+  two
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:08  c0ffee00
+  three
+"#
+        assert ran(["--width=60", "/1.jsonl", "/2.jsonl", "/3.jsonl"])?.out == expected
+        assert piped("$one$two$three")? == expected
+        assert ran(["--fields", "none", "--width=60", "/1.jsonl", "/3.jsonl"])?.out == "━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━\n\nYou\n  one\n\nYou\n  three\n"
+    }
+}
+
+test "the other types, and records that aren't messages, are left out" {
+    provide { TestHost } {
+        let t = "2026-12-20T14:00:00.000Z"
+        let hidden: Vec<str> = [
+            "{\"type\":\"summary\",\"summary\":\"a title\"}\n",
+            rec("a", t, r#""type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["You are"]}"#),
+            rec("b", t, r#""type":"user","message":{"content":"a skill"},"isMeta":true"#),
+            rec("c", t, r#""type":"user","message":{"content":[{"type":"tool_result","content":"output"}]}"#),
+            rec("d", t, r#""type":"user","message":"a shape from the future""#),
+            "{\"type\":7}\n",
+            part("msg_1", "e", t, r#"{"type":"thinking","thinking":"hmm"}"#),
+            part("msg_1", "f", t, r#"{"type":"text","text":"\n\n"}"#),
+        ]
+        std.sys.Stdio.Capture.feed_text(std.text.join(hidden, ""))
+        let r = ran([])?
+        assert r.out == ""
+        assert r.err == ""
+        assert r.code == 1
+        // A session's title and a reply's name line come from what is shown.
+        let shown = rec("0e000000-1", t, r#""type":"user","message":{"content":"a skill"},"isMeta":true"#).replace("/home/jo/src/app", "/elsewhere")
+        shown.push(part("msg_2", "0f000000-2", "2026-12-20T14:01:00.000Z", r#"{"type":"thinking","thinking":""}"#))
+        shown.push(said("msg_2", M2, "2026-12-20T14:03:00.000Z", "The parser drops the last line."))
+        assert piped(shown)?.starts_with("━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━\n\nClaude  14:03  b01d77aa  ")
+    }
+}
+
+test "with no files and no pipe, points to --help" {
+    provide { TestHost } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let r = ran([])?
+        assert r.code == 2
+        assert r.out == ""
+        assert r.err == "ccrender: no input: name a transcript file, or pipe in ccgrep's results; see ccrender --help\n"
+    }
+}
+
+test "input that isn't JSONL exits 2 and suggests ccgrep --json" {
+    provide { TestHost } {
+        std.sys.Stdio.Capture.feed_text("$S1  ~/src/app  2026-12-20 14:02  user\nfix it\n")
+        let r = ran([])?
+        assert r.code == 2
+        assert r.out == ""
+        assert r.err == "ccrender: line 1 of standard input isn't JSON, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json\n"
+        std.sys.write_text("/notes.txt", "${exchange()}\nplain words")?
+        let file = ran(["/notes.txt"])?
+        assert file.code == 2
+        assert file.out == ""
+        assert file.err.starts_with("ccrender: line 4 of /notes.txt isn't JSON, ")
+        std.sys.write_text("/list.json", "[1, 2]\n")?
+        assert ran(["/list.json"])?.code == 2
+    }
+}
+
+test "a half-written last line is skipped without a message" {
+    provide { TestHost } {
+        let whole = human(M1, "2026-12-20T14:02:00.000Z", "one")
+        for cut in [1u64, 20, 120, whole.len() - 2] {
+            std.sys.write_text("/s.jsonl", "$whole${whole[..cut]}")?
+            // Every file can still be being written, not only the last.
+            let r = ran(["--fields=none", "--width=60", "/s.jsonl", "/s.jsonl"])?
+            assert r.err == ""
+            assert r.code == 0
+            assert r.out.ends_with(" ━━━━━━━━━━━━━━\n\nYou\n  one\n\nYou\n  one\n")
+        }
+    }
+}
+
+test "an unreadable file is reported and exits 2, with the others still printed" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["--width", "60", "/gone.jsonl", "/s.jsonl"])?
+        assert r.err == "ccrender: can't read /gone.jsonl\n"
+        assert r.out == EXCHANGE
+        assert r.code == 2
+    }
+}
+
+test "mistakes in the options are worded as ccgrep words them" {
+    provide { TestHost } {
+        let flag = ran(["-v"])?
+        assert flag.code == 2
+        assert flag.out == ""
+        assert flag.err == "ccrender: unsupported option '-v'; see ccrender --help\n"
+        assert ran(["--width"])?.err == "ccrender: option '--width' needs a value\n"
+        assert ran(["--width", "wide"])?.err == "ccrender: option '--width' needs a number, not 'wide'\n"
+        assert ran(["--width=0"])?.err == "ccrender: option '--width' needs a number above 0\n"
+        assert ran(["--help=me"])?.err == "ccrender: option '--help' takes no value\n"
+        assert ran(["--color", "red"])?.err == "ccrender: unknown color setting 'red': use auto, always or never\n"
+        assert ran(["--fields", "id,cost"])?.err == "ccrender: unknown field 'cost': use time, id, model and context, or none\n"
+        std.sys.write_text("-s.jsonl", exchange())?
+        assert ran(["--width", "60", "--", "-s.jsonl"])?.out == EXCHANGE
+    }
+}
+
+test "--fields chooses the details beside each name" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        assert ran(["--fields", "id", "/s.jsonl"])?.out.contains("\nYou  3f9a1c2e\n")
+        assert ran(["--fields", "id", "/s.jsonl"])?.out.contains("\nClaude  b01d77aa\n")
+        assert ran(["--fields", "context,time", "/s.jsonl"])?.out.contains("\nClaude  14:03  212k tokens\n")
+        assert ran(["--fields", "model", "/s.jsonl"])?.out.contains("\nYou\n")
+        assert ran(["--fields", "model", "/s.jsonl"])?.out.contains("\nClaude  opus-5-6\n")
+        assert ran(["--fields", "none", "/s.jsonl"])?.out.contains("\nClaude\n")
+    }
+}
+
+test "context sizes are rounded" {
+    provide { TestHost } {
+        for (tokens, shown) in [("850", "850 tokens"), ("1500", "2k tokens"), ("999499", "999k tokens"), ("999500", "1.0M tokens"), ("1249999", "1.2M tokens")] {
+            let line = said("msg_1", M2, "2026-12-20T14:03:00.000Z", "hi").replace("\"input_tokens\":2000,", "\"input_tokens\":$tokens,").replace(":10000,", ":0,").replace(":200400,", ":null,")
+            assert piped(line)?.contains("  opus-5-6  $shown\n")
+        }
+    }
+}
+
+test "a subagent's user text is a prompt, and made-up replies have no model or context" {
+    provide { TestHost } {
+        let text = human(M1, "2026-12-20T14:02:00.000Z", "look into it").replace("\"isSidechain\":false", "\"isSidechain\":true")
+        text.push(said("msg_1", M2, "2026-12-20T14:03:00.000Z", "Request failed").replace("claude-opus-5-6", "<synthetic>"))
+        assert piped(text)? == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+Prompt  14:02  3f9a1c2e
+  look into it
+
+Claude  14:03  b01d77aa
+  Request failed
+"#
+    }
+}
+
+test "name lines and title bars that don't fit stack their parts" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        // The title is 45 columns wide, and the reply's name line 46.
+        assert ran(["--width", "45", "/s.jsonl"])?.out == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111
+
+You  14:02  3f9a1c2e
+  fix the "parser"
+
+  please
+
+Claude
+14:03 · b01d77aa
+opus-5-6 · 212k tokens
+  The parser drops the last line.
+"#
+        assert ran(["--width", "44", "/s.jsonl"])?.out.starts_with("━━ ~/src/app ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n20 Dec 2026 · session 11111111\n\nYou  14:02  3f9a1c2e\n")
+        assert ran(["--width", "46", "/s.jsonl"])?.out.contains("\nClaude  14:03  b01d77aa  opus-5-6  212k tokens\n")
+        assert ran(["--width", "14", "/s.jsonl"])?.out == r#"━━ ~/src/app ━
+20 Dec 2026
+session 11111111
+
+You
+14:02
+3f9a1c2e
+  fix the
+  "parser"
+
+  please
+
+Claude
+14:03
+b01d77aa
+opus-5-6
+212k tokens
+  The parser
+  drops the
+  last line.
+"#
+    }
+}
+
+/// The rows a message's text is printed as.
+fn text_rows(width: str, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(human(M1, "2026-12-20T14:02:00.000Z", text))
+    let out = ran(["--fields=none", "--width", width.clone()])?.out
+    out[(out.find("You\n") ?? 0) + 4..].clone()
+}
+
+test "text wraps at spaces, measured in columns" {
+    provide { TestHost } {
+        assert text_rows("12", "one two  three four")? == "  one two\n  three four\n"
+        assert text_rows("12", "    indented text stays")? == "      indented\n  text stays\n"
+        assert text_rows("12", "caf\u{e9} cr\u{e8}me na\u{ef}ve")? == "  caf\u{e9} cr\u{e8}me\n  na\u{ef}ve\n"
+        // Six characters of two columns each, with no spaces to break at.
+        assert text_rows("12", "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\u{597d}")? == "  \u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\n  \u{597d}\n"
+        assert text_rows("12", "a\\tb\\n\\tc")? == "  a   b\n      c\n"
+        assert text_rows("1", "a b")? == "  a\n  b\n"
+    }
+}
+
+test "a word longer than the width stays whole, so a link can be copied" {
+    provide { TestHost } {
+        assert text_rows("20", "see https://example.com/a/long/path for more")? == "  see\n  https://example.com/a/long/path\n  for more\n"
+    }
+}
+
+/// How wide the title bar is, which fills the line.
+fn bar_width(args: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let out = ran(args)?.out
+    out[..out.find("\n") ?? 0].str_width()
+}
+
+/// No stream leads to a terminal.
+layer Detached: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } { () }
+}
+
+test "the width is --width, or COLUMNS, or the terminal's, the last two up to 100" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        assert bar_width(["/s.jsonl"])? == 50
+        std.sys.Env.Test.set("COLUMNS", "70")
+        assert bar_width(["/s.jsonl"])? == 70
+        std.sys.Env.Test.set("COLUMNS", "240")
+        assert bar_width(["/s.jsonl"])? == 100
+        assert bar_width(["--width", "120", "/s.jsonl"])? == 120
+        for unusable in ["", "0", "wide"] {
+            std.sys.Env.Test.set("COLUMNS", unusable)
+            assert bar_width(["/s.jsonl"])? == 50
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, Detached } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        assert bar_width(["/s.jsonl"])? == 80
+    }
+}
+
+test "color comes from the terminal's palette, and only a terminal gets it by default" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let colored = "\x1b[1m━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━\x1b[0m\n\n\x1b[1;36mYou\x1b[0m\x1b[2m  14:02  3f9a1c2e\x1b[0m\n  fix the \"parser\"\n\n  please\n\n\x1b[1;35mClaude\x1b[0m\x1b[2m  14:03  b01d77aa  opus-5-6  212k tokens\x1b[0m\n  The parser drops the last line.\n"
+        assert ran(["--width", "60", "--color", "always", "/s.jsonl"])?.out == colored
+        std.sys.Stdio.Capture.set_tty(true)
+        assert ran(["--width", "60", "/s.jsonl"])?.out == colored
+        assert ran(["--width", "60", "--color=never", "/s.jsonl"])?.out == EXCHANGE
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert ran(["--width", "60", "/s.jsonl"])?.out == EXCHANGE
+        assert ran(["--width", "60", "--color=always", "/s.jsonl"])?.out == colored
+        assert ran(["--width", "60", "--color=always", "--fields=none", "/s.jsonl"])?.out.contains("\n\x1b[1;36mYou\x1b[0m\n  fix")
+    }
+}
+
+test "control sequences in a transcript never reach the output" {
+    provide { TestHost } {
+        // Colors, a window title, a screen clear, a one-byte control and a link, in turn.
+        assert text_rows("60", r#"a\u001b[31mb\u001b]0;title\u0007c\u001b[2Jd\u009b31me\u001b]8;;http://x\u001b\\f"#)? == "  abcdef\n"
+        assert text_rows("60", r#"safe\b\b\b\brm\r\nnext\u0000\u007f line"#)? == "  saferm\n  next line\n"
+        // One left open takes only its own line with it.
+        assert text_rows("60", r#"\u001b[0m\n\nstart \u001b]0;never closed\nstill here\n\u001b["#)? == "  start\n  still here\n"
+        let hostile = r#"\u001b]0;x\u0007"#
+        let text = said("msg_1", "$hostile$M2", "${hostile}not a time", "hi")
+        text = text.replace("claude-opus", "claude-${hostile}opus").replace("/home/jo", "$hostile/home/jo\\n").replace(S1, "$hostile$S1")
+        assert piped(text)? == r#"━━ /home/jo /src/app · not a time · session 11111111 ━━━━━━━
+
+Claude  not a time  b01d77aa  opus-5-6  212k tokens
+  hi
+"#
+    }
+}
+
+test "--help describes every option and fits one screen" {
+    provide { TestHost } {
+        let r = ran(["--help"])?
+        assert r.code == 0
+        assert r.err == ""
+        assert r.out.starts_with("Usage: ccrender [OPTIONS] [FILE...]\n")
+        for option in ["--fields LIST", "--width N", "--color WHEN"] { assert r.out.contains("\n  $option ") }
+        assert r.out.lines().len() <= 60
+    }
+}

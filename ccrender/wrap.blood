@@ -1,0 +1,59 @@
+namespace ccrender
+
+/// The rows `line` takes up when wrapped to `width` columns, without the spaces they break at.
+/// It breaks at spaces, and beside wide characters such as Chinese ones, which are written
+/// without spaces. A longer word, such as a link, keeps a row to itself, so it can be copied.
+pub fn wrap(line: str, width: u64) -> Vec<str> {
+    let rows = []
+    let from = 0
+    // The last place the row can end, and where the next would start. None yet if equal to `from`.
+    let cut = 0
+    let resume = 0
+    let used = 0
+    let at = 0
+    let after_space = true
+    let after_wide = false
+    // Indentation isn't a place to break.
+    let indented = true
+    while at < line.len() {
+        let c = line.cluster_at(at)
+        let is_space = line.byte(at) == ' '
+        if is_space {
+            if !indented {
+                if !after_space { cut = at }
+                resume = c.end
+            }
+        } else {
+            let is_wide = c.width > 1
+            if (is_wide || after_wide) && !after_space && at > from {
+                cut = at
+                resume = at
+            }
+            if used + c.width > width && cut > from {
+                rows.push(line[from..cut].clone())
+                from = resume
+                cut = from
+                used = line.str_width_range(from, at)
+            }
+            indented = false
+            after_wide = is_wide
+        }
+        after_space = is_space
+        used += c.width
+        at = c.end
+    }
+    rows.push(line[from..].trim_end())
+    rows
+}
+
+/// Tabs as spaces, to the next multiple of 4 columns: a terminal's own tab stops ignore indentation.
+pub fn expand_tabs(line: str) -> str {
+    if !line.contains("\t") { return line.clone() }
+    let out = ""
+    let pieces = line.split("\t")
+    for i in 0..pieces.len() {
+        if i > 0 { out.push(" ".repeat(4 - out.str_width() % 4)) }
+        out.push(pieces[i])
+    }
+    out
+}

@@ -1,0 +1,32 @@
+namespace ccrender
+
+/// Transcript text made safe to print: no terminal control sequences, and no control characters
+/// but newlines and tabs. Blank lines around it go too.
+pub fn clean(raw: [u8]) -> str {
+    // Decoding first means no broken character can turn into a control when its neighbours go.
+    let text = std.text.from_utf8_lossy(raw)
+    let safe = std.bytes.Bytes.with_capacity(text.len())
+    let stripped = std.bytes.Bytes.new()
+    for line in text.lines_views() {
+        // Nothing is kept until a line has text, so this never starts with a blank one.
+        if !safe.is_empty() { safe.push_byte('\n') }
+        // A sequence left open ends with its line, so it can't swallow the rest of the text.
+        let pending: ansi.Pending = .None
+        stripped.clear()
+        ansi.strip_into(line, mut pending, .All, mut stripped)
+        if safe.is_empty() && stripped.view_of().trim_ascii().is_empty() { continue }
+        push_printable(mut safe, stripped.view_of())
+    }
+    std.text.from_utf8_lossy(safe.view_of().trim_ascii_end())
+}
+
+/// [[clean]], for a detail that has to stay on one line.
+pub fn clean_line(raw: str) -> str { clean(raw).replace("\n", " ").replace("\t", " ") }
+
+/// Leaves out the control characters that aren't part of a sequence, such as backspaces and
+/// carriage returns, which can overwrite what's already on the line.
+priv fn push_printable(mut out: std.bytes.Bytes, line: [u8]) {
+    for b in line {
+        if (b >= 0x20 && b != 0x7f) || b == '\t' { out.push_byte(b) }
+    }
+}

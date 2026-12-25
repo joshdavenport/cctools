@@ -1,0 +1,86 @@
+namespace ccrender
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty } {
+    try { render(args)? } catch {
+        options.Usage { message } => {
+            std.sys.Stdio.eprintln("ccrender: $message")
+            2
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("ccrender: can't read or write $path")
+            2
+        }
+    }
+}
+
+priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { options.Usage, std.sys.IoError } {
+    let o = parse_args(args)?
+    if o.help {
+        std.sys.Stdio.write_out(HELP)?
+        return 0
+    }
+    let c = Conversation {}
+    let unreadable = false
+    if o.files.is_empty() {
+        if std.sys.Stdio.is_tty(0) { fail options.Usage { message: "no input: name a transcript file, or pipe in ccgrep's results; see ccrender --help" } }
+        let data = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut data)? > 0 {}
+        add(mut c, data.view_of(), "standard input")?
+    }
+    for path in o.files {
+        let data = std.bytes.Bytes.new()
+        try { std.sys.Fs.read_into(path, mut data)? } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("ccrender: can't read $path")
+            unreadable = true
+            continue
+        } }
+        add(mut c, data.view_of(), path)?
+    }
+    let out = ""
+    write_terminal(mut out, c, layout_for(o))
+    std.sys.Stdio.write_out_or_broken_pipe(out)?
+    // As ccgrep does: an unread file is an error even when others were printed.
+    if unreadable { 2 } else if out.is_empty() { 1 } else { 0 }
+}
+
+priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage } {
+    try { c.add(data)? } catch {
+        NotJsonl { line } => fail options.Usage { message: "line $line of $source isn't JSON, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json" }
+    }
+}
+
+priv fn layout_for(o: Options) -> Layout needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+    let color = match o.color {
+        .Always => true,
+        .Never => false,
+        .Auto => std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(),
+    }
+    Layout { width: o.width ?? default_width(), color, fields: o.fields, home: std.sys.home_dir() ?? "" }
+}
+
+/// Longer lines than this are tiring to read.
+priv const READABLE: u64 = 100
+
+/// Used when there's no terminal to ask.
+priv const FALLBACK: u64 = 80
+
+priv fn default_width() -> u64 needs { std.sys.Env, std.sys.Tty } {
+    let columns = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "") ?? 0
+    std.num.min(if columns > 0 { columns } else { terminal_width() ?? FALLBACK }, READABLE)
+}
+
+/// Asks each standard stream, since the output may be piped to a pager.
+priv fn terminal_width() -> Option<u64> needs { std.sys.Tty } {
+    for raw in [1i32, 2, 0] {
+        let fd = std.os.from_raw(raw)
+        let columns = try { std.sys.Tty.winsize(fd)?.cols.to_u64() } catch { std.sys.IoError { .. } => 0 }
+        // Handed back rather than closed: the stream is still in use.
+        let _ = std.os.into_raw(move fd)
+        if columns > 0 { return .Some(columns) }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host } { run(std.os.args()) }
+}

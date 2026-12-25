@@ -1,0 +1,31 @@
+namespace ccrender
+
+priv const HELP: str = r#"Usage: ccrender [OPTIONS] [FILE...]
+
+Print Claude Code transcripts for reading: what people wrote and what Claude wrote. Takes
+transcript JSONL from files, or from standard input when there are none, such as records
+found by ccgrep.
+
+Each message has a name line, and each session a title bar:
+
+  ━━ PROJECT · DATE · session SESSION-ID ━━━━━━━━━━
+  Claude  TIME  MESSAGE-ID  MODEL  CONTEXT-SIZE
+
+ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context size is how
+much Claude read to write the reply.
+
+Options:
+  --fields LIST    Details to show beside each name (comma list): time, id, model, context;
+                     or none. Default: all of them
+  --width N        Columns to wrap text to. Default: the terminal's width, up to 100
+  --color WHEN     auto, always or never. Default: auto, which colors only a terminal, and
+                     only if NO_COLOR isn't set
+
+Exit status: 0 if anything was printed, 1 if there was nothing to print, 2 on an error.
+
+Examples:
+  ccgrep --json -i 'rate limit' | ccrender           Read what a search found
+  ccgrep --json --session 1111 | ccrender            Read one session
+  ccgrep -lw 'test|lint' | xargs ccrender            Read every session that matches
+  ccrender --color always session.jsonl | less -R    Page through a session in color
+"#

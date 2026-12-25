@@ -28,6 +28,25 @@ pub fn Content.reply_id(c: Content) -> str fails { std.json.Bad } {
     if c.reply is .Some(m) { m.str_or("id", "")? } else { "" }
 }
 
+/// The model that wrote it, or `""` if none did: Claude Code makes up some replies itself.
+pub fn Content.model(c: Content) -> str fails { std.json.Bad } {
+    let name = if c.reply is .Some(m) { m.str_or("model", "")? } else { "" }
+    if name == "<synthetic>" { "" } else { name }
+}
+
+/// How many tokens the model read to write it, or 0 if no model did.
+pub fn Content.context_tokens(c: Content) -> u64 fails { std.json.Bad } {
+    let .Some(message) = c.reply else { return 0 }
+    if c.model()?.is_empty() { return 0 }
+    let .Some(usage) = message.opt_field("usage")? else { return 0 }
+    let total = 0
+    for key in ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] {
+        // No real count comes near the limit, which keeps the sum from overflowing.
+        total += std.num.min(usage.u64_or(key, 0)?, 1_000_000_000_000)
+    }
+    total
+}
+
 /// The next block, in the record's order. Images and other blocks of no [[Kind]] are passed over.
 pub fn Content.next_block(mut c: Content) -> Option<Block> fails { std.json.Bad } {
     if c.unread == .Text {

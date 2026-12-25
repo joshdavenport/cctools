@@ -1,0 +1,111 @@
+namespace ccrender
+
+/// What the input says, in its order and ready to print: nothing in it can control a terminal.
+pub struct Conversation {
+    sessions: Vec<Session> = [],
+    /// Where the last session has each reply from Claude, by the ID its lines share.
+    priv replies: Map<str, u64> = Map.new<str, u64>(),
+}
+
+/// A run of messages from one session. The details are those of its first message.
+pub struct Session { id: str, directory: str, ts: str, messages: Vec<Message> = [] }
+
+@derive(Copy, Eq)
+pub enum Author {
+    Person,
+    Claude,
+    /// Claude, writing to a subagent.
+    Prompt,
+}
+
+pub struct Message {
+    author: Author,
+    /// Shared by the lines of one reply from Claude; `""` for other messages.
+    priv reply: str,
+    id: str,
+    ts: str,
+    /// `""` unless a model wrote it.
+    model: str,
+    /// How many tokens the model read to write it, or 0 if that isn't known.
+    context: u64,
+    /// The text of each block. None is empty.
+    texts: Vec<str>,
+}
+
+/// A line that isn't a JSON record. Counts from 1.
+@derive(Copy)
+pub struct NotJsonl { line: u64 }
+
+/// Adds the messages of one file, or of standard input.
+pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
+    // The same file given twice is shown twice.
+    c.replies.clear()
+    let end = data.trim_ascii_end().len()
+    let at = 0
+    let number = 0u64
+    while at < end {
+        let to = std.bytes.find_byte(data, at, end, '\n')
+        let line = data[at..to].trim_ascii()
+        at = to + 1
+        number += 1
+        if line.is_empty() { continue }
+        let record = try { transcript.Record.read(line)? } catch { std.json.Bad { .. } => {
+            // One of a shape we don't know has nothing to show, nor has one still being written.
+            if is_object(line) || (at > end && line.starts_with("{")) { continue }
+            fail NotJsonl { line: number }
+        } }
+        let found = try { message_of(record)? } catch { std.json.Bad { .. } => .None }
+        if move found is .Some(m) { c.push(record, move m) }
+    }
+}
+
+priv fn is_object(line: [u8]) -> bool {
+    try {
+        let value = std.json.Cursor.new(line)
+        let kind = value.kind()?
+        value.skip_value()?
+        kind == .Object && value.at_end()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// What a record shows, or `None` if that's nothing.
+priv fn message_of(record: transcript.Record) -> Option<Message> fails { std.json.Bad } {
+    let content = record.content()?
+    let author: Author = .Claude
+    let texts = []
+    while content.next_block()? is .Some(block) {
+        if block.kind != .User && block.kind != .Assistant { continue }
+        if block.kind == .User { author = if record.in_subagent()? { .Prompt } else { .Person } }
+        let raw = std.bytes.Bytes.new()
+        block.push_text(mut raw)?
+        let text = clean(raw.view_of())
+        if !text.is_empty() { texts.push(move text) }
+    }
+    if texts.is_empty() { return .None }
+    .Some(Message {
+        author,
+        reply: content.reply_id() ?? "",
+        id: clean_line(record.id),
+        ts: clean_line(record.ts),
+        model: clean_line(content.model() ?? ""),
+        context: content.context_tokens() ?? 0,
+        texts: move texts,
+    })
+}
+
+priv fn Conversation.push(mut c: Conversation, record: transcript.Record, move m: Message) {
+    let session = clean_line(record.session() ?? "")
+    if c.sessions.is_empty() || (!session.is_empty() && session != c.sessions[c.sessions.len() - 1].id) {
+        c.sessions.push(Session { id: session, directory: clean_line(record.directory() ?? ""), ts: m.ts.clone() })
+        c.replies.clear()
+    }
+    let last = c.sessions.len() - 1
+    if !m.reply.is_empty() {
+        if c.replies.get_cloned(m.reply) is .Some(i) {
+            c.sessions[last].messages[i].texts.append_move(move m.texts)
+            return
+        }
+        c.replies.insert(m.reply.clone(), c.sessions[last].messages.len())
+    }
+    c.sessions[last].messages.push(move m)
+}
