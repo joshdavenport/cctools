@@ -475,7 +475,7 @@ test "Bash is a command with its output, then the files it changed as a diff" {
         assert shown([], run)? == "Claude\n  $ sed -i s/a/b/ *.ts &&\n      just test\n"
         let plain = detailed("a-2", "toolu_a", r#""ok\npassed=4""#, r#"{"stdout":"ok\npassed=4","stderr":""}"#)
         assert shown([], "$run$plain")? == "Claude\n  $ sed -i s/a/b/ *.ts &&\n      just test\n  │ ok\n  │ passed=4\n"
-        let changed = r#"{"stdout":"ok","bashEditDiff":{"changedFiles":["/w/a.ts"],"moreFiles":2,"files":[
+        let changed = r#"{"stdout":"ok","bashEditDiff":{"changedFiles":["/w/a.ts","/w/new.ts","/w/big.json","/w/old.ts"],"moreFiles":3,"files":[
             {"filePath":"/w/a.ts","hunks":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":[" x","-a","+b"]},{"oldStart":9,"oldLines":0,"newStart":9,"newLines":1,"lines":["+c"]}]},
             {"filePath":"/w/new.ts","created":true,"hunks":[{"oldStart":0,"oldLines":0,"newStart":1,"newLines":1,"lines":["+d"]}]},
             {"filePath":"/w/old.ts","deleted":true,"hunks":[{"oldStart":1,"oldLines":1,"newStart":0,"newLines":0,"lines":["-e"]}]}]}}"#.replace("\n", "")
@@ -501,8 +501,13 @@ test "Bash is a command with its output, then the files it changed as a diff" {
   │ @@ -1,1 +0,0 @@
   │ -e
   │
+  │ Also changed:
+  │ /w/big.json
   │ and 2 more files
 "#
+        // A file with no diff, or one that can't be read, is still named.
+        let unseen = r#"{"bashEditDiff":{"changedFiles":["/w/big.json","/w/a.ts"],"moreFiles":1,"files":[{"filePath":"/w/a.ts","hunks":[{"lines":["-a"]}]}]}}"#
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""""#, unseen)}")?.ends_with("\n      just test\n  │ Also changed:\n  │ /w/big.json\n  │ /w/a.ts\n")
         // With no output, the changes are what came of it.
         assert shown([], "$run${detailed("a-2", "toolu_a", r#""""#, changed)}")?.contains("\n      just test\n  │ --- /w/a.ts\n")
     }
@@ -568,16 +573,20 @@ test "Agent is a prompt, then whether it was launched or finished, with its answ
         let asked = "Claude\n  Agent  Find the bug\n    Read all of it.\n\n    - a\n    - b\n"
         assert shown([], agent)? == asked
         let launched = detailed("a-2", "toolu_a", r#"[{"type":"text","text":"Async agent launched successfully."}]"#, r#"{"isAsync":true,"status":"async_launched","agentId":"a1"}"#)
-        assert shown([], "$agent$launched")? == "$asked  │ Launched\n"
+        assert shown([], "$agent$launched")? == "$asked  │ Launched in the background\n"
         let answer = r#"{"status":"completed","content":[{"type":"text","text":"It's in **b**.\n\n1. Fix it"},{"type":"text","text":"Bye"}]}"#
         let finished = detailed("a-2", "toolu_a", r#""It's in **b**. and more""#, answer)
         assert shown([], "$agent$finished")? == "$asked  │ Finished\n  │\n  │ It's in b.\n  │\n  │ 1. Fix it\n  │\n  │ Bye\n"
+        assert shown(["--color=always"], "$agent$finished")?.contains("\n  \x1b[2m│\x1b[0m \x1b[2mFinished\x1b[0m\n")
         // A report sent as a message is kept apart from the note about it.
         let report = answer.replace("\"status\"", "\"handbackReport\":{\"text\":\"Line 3.\",\"toolUseId\":\"t\"},\"status\"")
         assert shown([], "$agent${detailed("a-2", "toolu_a", r#""sent""#, report)}")? == "$asked  │ Finished\n  │\n  │ Line 3.\n"
         assert shown([], "$agent${detailed("a-2", "toolu_a", r#""Waiting.""#, r#"{"status":"queued"}"#)}")? == "$asked  │ Waiting.\n"
         // The prompt and the answer each have the limit to themselves.
         assert shown(["--max-lines=2"], "$agent$finished")? == "Claude\n  Agent  Find the bug\n    Read all of it.\n\n    … 2 more lines\n  │ Finished\n  │\n  │ It's in b.\n  │\n  │ … 3 more lines\n"
+        // However long a line is, in code or not.
+        let long = agent.replace("- a\\n- b", "```\\n${"x".repeat(100)}\\n```\\n\\n${"y".repeat(100)}")
+        assert shown(["--max-lines=3"], long)? == "Claude\n  Agent  Find the bug\n    Read all of it.\n\n      ${"x".repeat(54)}\n    … 4 more lines\n"
         assert shown(["--max-lines=0"], agent)? == "Claude\n  Agent  Find the bug\n    … 4 more lines\n"
     }
 }
@@ -627,6 +636,8 @@ test "a known tool with unexpected input or details has the general layout" {
             ("Write", r#"{"file_path":"/a","content":7}"#, "file_path: /a\n    content: 7"),
             ("Read", r#"{"path":"/a"}"#, "path: /a"),
             ("Edit", r#"{"file_path":"/a","old_string":"","new_string":""}"#, "file_path: /a\n    old_string:\n    new_string:"),
+            // Lines hide that only their endings differ.
+            ("Edit", r#"{"file_path":"/a","old_string":"x\r\ny","new_string":"x\ny"}"#, "file_path: /a\n    old_string: x\n    y\n    new_string: x\n    y"),
             ("Agent", r#"{"prompt":"go"}"#, "prompt: go"),
             ("Agent", r#"{"description":"d","prompt":""}"#, "description: d\n    prompt:"),
             ("AskUserQuestion", r#"{"questions":[]}"#, ""),
@@ -724,6 +735,14 @@ test "short is one line for the call and one for the result in every layout" {
   AskUserQuestion  1 2 3
   │ 4 5 6
 "#
+    }
+}
+
+test "results in full say what a short call leaves out" {
+    provide { TestHost } {
+        let out = shown(["--show=tool-use=short"], every_layout())?
+        assert out.contains("\n  Edit  /a\n  │ @@ -1,2 +1,1 @@\n  │ -a\n  │ -b\n  │ +c\n")
+        assert out.contains("\n  Write  /a\n  │ 1\n  │ 2\n  │ 3\n")
     }
 }
 

@@ -16,7 +16,8 @@ much Claude read to write the reply. A message is from You or Claude; in a subag
 it can be a Prompt that Claude wrote to it, and the title bar ends with the subagent's own ID.
 The rest are named System prompt, Added by Claude Code, and Tool result, for a result shown
 without its call. A result otherwise goes under its call, with a │ beside it. A call starts with
-the tool's name, or with $ for a shell command. Edits, and files a command changed, are diffs.
+its tool's name, or with $ for a shell command that didn't fail. Edits, and changes that a command
+made to files, are shown as diffs. What Edit and Write give back is left out if it adds nothing.
 
 Options:
   --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
@@ -27,7 +28,7 @@ Options:
   --max-lines N    Lines to print of each tool call's input, of its output, and of the changes it
                      made to files, counted after wrapping. Default: 20. Other types are only
                      cut by TYPE=short
-  --no-limit       Print all of a tool's input and output
+  --no-limit       Print all of what --max-lines would cut
   --no-group       Print each transcript record by itself, without joining the parts of a reply
                      or putting results under their calls
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;

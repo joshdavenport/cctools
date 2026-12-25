@@ -11,7 +11,7 @@ pub fn write_tool(move page: Page, tool: Tool, layout: Layout) -> Page {
     if !tool.name.is_empty() && tool.plain_command().is_none() { write_heading(mut page, tool) }
     for i in 0..tool.steps.len() {
         if i > 0 { page.block() }
-        for part in tool.steps[i].given {
+        if tool.steps[i].given is .Some(part) {
             // A command stands where a name would.
             page.enter(if part is .Command(_) { "" } else { "  " }, true)
             page = write_part(move page, part, layout)
@@ -27,9 +27,7 @@ pub fn write_tool(move page: Page, tool: Tool, layout: Layout) -> Page {
 priv fn Tool.plain_command(t: Tool) -> Option<str> {
     if t.failed { return .None }
     for step in t.steps {
-        for part in step.given {
-            if part is .Command(command) { return .Some(command.clone()) }
-        }
+        if step.given is .Some(.Command(command)) { return .Some(command.clone()) }
     }
     .None
 }
@@ -55,10 +53,14 @@ priv fn write_heading(mut page: Page, tool: Tool) {
 
 priv fn write_short_call(mut page: Page, tool: Tool) {
     if tool.plain_command() is .Some(command) {
-        page.one_row(Styled.of("$ ", TOOL), command, PLAIN)
+        page.one_row(Styled.of(PROMPT, TOOL), command, PLAIN)
         return
     }
-    let about = if tool.subject.is_empty() { std.text.join([words_of(step.given) for step in tool.steps], " ") } else { tool.subject.clone() }
+    let words: Vec<str> = []
+    for step in tool.steps {
+        if step.given is .Some(part) { words.push(part.words()) }
+    }
+    let about = if tool.subject.is_empty() { std.text.join(words, " ") } else { tool.subject.clone() }
     let start = name_of(tool)
     if !about.is_empty() { start.push("  ", PLAIN) }
     page.one_row(move start, about, PLAIN)
@@ -90,13 +92,11 @@ priv fn write_back(move page: Page, steps: [Step], failed: bool, layout: Layout)
     page
 }
 
-priv fn words_of(parts: [Part]) -> str { std.text.join([part.words() for part in parts], " ") }
-
 /// A part as plain text, for when there's one line to show it in.
 priv fn Part.words(p: Part) -> str {
     match p {
-        .Text(text) | .Markdown(text) => text.clone(),
-        .Command(command) => "$ $command",
+        .Text(text) | .Markdown(text) | .Note(text) => text.clone(),
+        .Command(command) => "$PROMPT$command",
         .Code { text, .. } => text.clone(),
     }
 }
@@ -104,11 +104,16 @@ priv fn Part.words(p: Part) -> str {
 priv fn write_part(move page: Page, part: Part, layout: Layout) -> Page {
     match part {
         .Markdown(text) => {
-            let start = page.mark()
+            let start = page.start_cut()
             page.enter("", false)
             page = write_markdown(move page, text, PLAIN)
             page.leave()
-            if layout.limit is .Some(limit) { page.cut(start, limit) }
+            page.end_cut(start, layout.limit)
+        }
+        .Note(text) => {
+            let start = page.start_cut()
+            page.text(Styled.of(text, DIM))
+            page.end_cut(start, layout.limit)
         }
         .Text(text) => write_excerpt(mut page, text, "", .None, layout.limit),
         .Command(command) => write_excerpt(mut page, command, "", .Prompt, layout.limit),

@@ -18,6 +18,8 @@ pub struct Page {
     /// The margin of the blank line that comes before the next row, if one does.
     priv gap: Option<str> = .None,
     priv output_bar: Style = DIM,
+    /// Whether words and code too long for a row are split, so that every row can be counted.
+    pub splits: bool = false,
 }
 
 /// Something nested, such as a list item, a quote or code.
@@ -144,14 +146,17 @@ priv fn Page.fill_gap(mut p: Page) {
     p.gap = .None
 }
 
-/// Where the next row will start, for [[Page.cut]].
-pub fn Page.mark(mut p: Page) -> u64 {
+/// Starts something that may be too long. Gives where it starts, for [[Page.end_cut]].
+pub fn Page.start_cut(mut p: Page) -> u64 {
+    p.splits = true
     p.fill_gap()
     p.out.len()
 }
 
-/// Keeps `limit` of the rows added since `start`, with a count of the others if there are any.
-pub fn Page.cut(mut p: Page, start: u64, limit: u64) {
+/// Keeps up to `most` of the rows added since `start`, with a count of the others if there are any.
+pub fn Page.end_cut(mut p: Page, start: u64, most: Option<u64>) {
+    p.splits = false
+    let .Some(limit) = most else { return }
     let at = start
     for _ in 0..limit {
         if at == p.out.len() { return }
@@ -186,7 +191,7 @@ priv fn Page.push_margin(mut p: Page, margin: str) {
 
 /// Adds text, wrapped.
 pub fn Page.text(mut p: Page, text: Styled) {
-    for r in wrap(text.text, p.room()) {
+    for r in if p.splits { wrap_all(text.text, p.room()) } else { wrap(text.text, p.room()) } {
         let row = Styled {}
         row.push_part(text, r.start, r.end)
         p.row(row)

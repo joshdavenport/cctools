@@ -114,11 +114,12 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
         if kind == .ToolResult && item is .Block(b) {
             if c.find_call(record, call_id) is .Some(at) {
                 let last = c.sessions.len() - 1
+                let cut_short = c.show.is_short(.ToolUse) && !c.show.is_short(.ToolResult)
                 // A result that's off can still say that its call failed.
                 if is_off {
                     c.sessions[last].messages[at.message].blocks[at.block].tool.failed = b.failed()?
                 } else {
-                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record)?
+                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record, cut_short)?
                 }
                 c.calls.remove(call_id)
                 continue

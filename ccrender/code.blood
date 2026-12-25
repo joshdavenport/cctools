@@ -7,15 +7,22 @@ pub fn write_code(mut page: Page, info: str, code: str, base: Style) {
     if !info.is_empty() { page.text(Styled.of(info, DIM)) }
     page.enter("  ", true)
     let lines = highlight(untabbed(code), language(info), base)
-    let start = 0
-    for line in lines.text.lines() {
-        let row = Styled {}
-        row.push_part(lines, start, start + line.len())
-        page.row(row)
-        start += line.len() + 1
+    if page.splits {
+        page.text(lines)
+    } else {
+        let start = 0
+        for line in lines.text.lines() {
+            let row = Styled {}
+            row.push_part(lines, start, start + line.len())
+            page.row(row)
+            start += line.len() + 1
+        }
     }
     page.leave()
 }
+
+/// What stands before a shell command.
+pub const PROMPT: str = "$ "
 
 /// What stands before the rows of an excerpt.
 @derive(Copy, Eq)
@@ -47,7 +54,7 @@ pub fn write_excerpt(mut page: Page, text: str, language: str, gutter: Gutter, l
         seen = rows[i].end
         let row = match gutter {
             .None => Styled {},
-            .Prompt => Styled.of(if i == 0 { "$ " } else { "  " }, TOOL),
+            .Prompt => Styled.of(if i == 0 { PROMPT } else { "  " }, TOOL),
             .Numbers(_) => Styled.of(if starts_line { "${" ".repeat(digits - "$number".len())}$number" } else { " ".repeat(digits) }, DIM),
         }
         if gutter is .Numbers(_) && rows[i].end > rows[i].start { row.push("  ", DIM) }
@@ -56,7 +63,7 @@ pub fn write_excerpt(mut page: Page, text: str, language: str, gutter: Gutter, l
     }
     let hidden = rows.len() - kept
     if hidden > 0 {
-        let row = Styled.of(if gutter == .Prompt && kept == 0 { "$ " } else { " ".repeat(indent) }, TOOL)
+        let row = Styled.of(if gutter == .Prompt && kept == 0 { PROMPT } else { " ".repeat(indent) }, TOOL)
         row.append(more(hidden))
         page.row(row)
     }
