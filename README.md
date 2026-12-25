@@ -21,9 +21,12 @@ pattern requires in the raw bytes, and decodes JSON only for records that contai
 
 ## Working on it
 
+Needs [just](https://just.systems) (`brew install just`).
+
 ```sh
-make verify   # typecheck, lint and test
-make install  # build and copy to ~/.local/bin
+just verify      # typecheck, lint and test
+just test since  # only tests whose name contains "since"
+just install     # build and copy to ~/.local/bin
 ```
 
-`make` lists the rest.
+`just` lists the rest.
