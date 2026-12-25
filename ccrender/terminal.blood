@@ -1,7 +1,7 @@
 namespace ccrender
 
 /// How the terminal output looks.
-pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64>, home: str }
+pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64> }
 
 priv const PERSON: Style = Style { bold: true, hue: .Cyan }
 priv const CLAUDE: Style = Style { bold: true, hue: .Magenta }
@@ -23,7 +23,7 @@ pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std
 
 priv fn write_title(mut out: str, s: Session, layout: Layout) needs { std.sys.Clock } {
     let parts: Vec<str> = []
-    if !s.directory.is_empty() { parts.push(transcript.short_dir(s.directory, layout.home)) }
+    if !s.directory.is_empty() { parts.push(s.directory.clone()) }
     // A space pads days below 10.
     if !s.ts.is_empty() { parts.push(transcript.local_time(s.ts, "%e %b %Y").trim_start()) }
     if !s.id.is_empty() { parts.push("session ${transcript.short_id(s.id)}") }

@@ -41,9 +41,9 @@ pub enum Part {
 @derive(Copy, Eq)
 priv enum KnownTool { Other, Bash, Edit, Write, Read, Agent, AskUserQuestion }
 
-pub fn read_call(call: transcript.Block) -> Tool fails { std.json.Bad } {
+pub fn read_call(call: transcript.Block, home: str) -> Tool fails { std.json.Bad } {
     let name = call.tool()?
-    let fitted = try { fit_call(name, call.input()?)? } catch { std.json.Bad { .. } => .None }
+    let fitted = try { fit_call(name, call.input()?, home)? } catch { std.json.Bad { .. } => .None }
     if move fitted is .Some(tool) { return tool }
     let raw = std.bytes.Bytes.new()
     call.push_input(mut raw)?
@@ -65,14 +65,19 @@ pub fn Tool.has_back(t: Tool) -> bool {
 
 /// Puts a result under its call. `record` is the one the result is in. If the call is `cut_short`,
 /// the result has to say what the call would have.
-pub fn Tool.add_result(mut t: Tool, result: transcript.Block, record: transcript.Record, cut_short: bool) fails { std.json.Bad } {
+pub fn Tool.add_result(mut t: Tool, result: transcript.Block, record: transcript.Record, cut_short: bool, home: str) fails { std.json.Bad } {
     t.failed = result.failed()?
     // Why a call failed is only in the text.
     if !t.failed {
         let details = record.result_details()?
-        if details is .Some(d) && (try { t.fit_result(result, d, cut_short)? } catch { std.json.Bad { .. } => false }) { return }
+        if details is .Some(d) && (try { t.fit_result(result, d, cut_short, home)? } catch { std.json.Bad { .. } => false }) { return }
     }
-    t.give_back(text_parts(output_text(result)?))
+    let text = output_text(result)?
+    if t.known == .Read && !t.failed && numbered_code(text, extension(t.subject)) is .Some(code) {
+        t.give_back([code.clone()])
+        return
+    }
+    t.give_back(text_parts(text))
 }
 
 priv fn Tool.give_back(mut t: Tool, move back: Vec<Part>) {
@@ -82,7 +87,7 @@ priv fn Tool.give_back(mut t: Tool, move back: Vec<Part>) {
 priv fn text_parts(text: str) -> Vec<Part> { if text.is_empty() { [] } else { [.Text(text.clone())] } }
 
 /// The call in its tool's own layout. `None` if that has none, or if the input isn't what it expects.
-priv fn fit_call(name: str, input: std.json.Cursor) -> Option<Tool> fails { std.json.Bad } {
+priv fn fit_call(name: str, input: std.json.Cursor, home: str) -> Option<Tool> fails { std.json.Bad } {
     if name == "Bash" {
         let command = clean(input.field("command")?.as_str()?)
         if command.is_empty() { return .None }
@@ -91,18 +96,20 @@ priv fn fit_call(name: str, input: std.json.Cursor) -> Option<Tool> fails { std.
     if name == "Edit" {
         let diff = replacement(input.field("old_string")?.as_str()?, input.field("new_string")?.as_str()?)
         if diff.is_empty() { return .None }
-        return .Some(Tool { name: name.clone(), subject: path_in(input, "file_path")?, steps: [Step { given: .Some(.Code { language: "diff", text: diff }) }], known: .Edit })
+        return .Some(Tool { name: name.clone(), subject: path_in(input, "file_path", home)?, steps: [Step { given: .Some(.Code { language: "diff", text: diff }) }], known: .Edit })
     }
     if name == "Write" {
-        let path = path_in(input, "file_path")?
+        let path = path_in(input, "file_path", home)?
         let text = clean_code(input.field("content")?.as_str()?)
         return .Some(Tool { name: name.clone(), steps: [Step { given: if text.is_empty() { .None } else { .Some(.Code { language: extension(path), text }) } }], subject: path, known: .Write })
     }
-    if name == "Read" { return .Some(Tool { name: name.clone(), subject: path_in(input, "file_path")?, steps: [Step {}], known: .Read }) }
+    if name == "Read" { return .Some(Tool { name: name.clone(), subject: path_in(input, "file_path", home)?, steps: [Step {}], known: .Read }) }
     if name == "Agent" {
         let prompt = clean(input.field("prompt")?.as_str()?)
         if prompt.is_empty() { return .None }
-        return .Some(Tool { name: name.clone(), subject: clean_line(input.field("description")?.as_str()?), steps: [Step { given: .Some(.Markdown(prompt)) }], known: .Agent })
+        let description = input.field("description")?.as_str()?
+        let kind = input.str_or("subagent_type", "")?
+        return .Some(Tool { name: name.clone(), subject: clean_line(if kind.is_empty() { description } else { "$kind · $description" }), steps: [Step { given: .Some(.Markdown(prompt)) }], known: .Agent })
     }
     if name == "AskUserQuestion" {
         let steps: Vec<Step> = []
@@ -124,7 +131,7 @@ priv fn extension(path: str) -> str { std.path.extension(path) ?? "" }
 /// Line numbers past this aren't real, and could overflow.
 priv const MAX_LINE: u64 = 1_000_000_000_000
 
-priv fn path_in(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } { clean_line(c.field(key)?.as_str()?) }
+priv fn path_in(c: std.json.Cursor, key: str, home: str) -> str fails { std.json.Bad } { transcript.short_path(clean_line(c.field(key)?.as_str()?), home) }
 
 /// A diff that replaces one text with another, with the lines they both start and end with as context.
 /// `""` if their lines are the same.
@@ -146,12 +153,12 @@ priv fn replacement(old: str, new: str) -> str {
 
 /// Adds a result as the call's layout shows it. `false`, with nothing added, if it has no more to
 /// show than the result's text, or isn't what the layout expects.
-priv fn Tool.fit_result(mut t: Tool, result: transcript.Block, details: std.json.Cursor, cut_short: bool) -> bool fails { std.json.Bad } {
+priv fn Tool.fit_result(mut t: Tool, result: transcript.Block, details: std.json.Cursor, cut_short: bool, home: str) -> bool fails { std.json.Bad } {
     match t.known {
         .Other => return false,
         .Bash => {
             let .Some(edits) = details.opt_field("bashEditDiff")? else { return false }
-            let changes = file_changes(edits)?
+            let changes = file_changes(edits, home)?
             if changes.is_empty() { return false }
             let back = text_parts(output_text(result)?)
             back.append_move(move changes)
@@ -205,6 +212,23 @@ priv fn Tool.fit_result(mut t: Tool, result: transcript.Block, details: std.json
     true
 }
 
+/// The code in a Read's text, which has a number and a tab before each line. `None` if any line
+/// isn't numbered in turn, as then it isn't all code.
+priv fn numbered_code(text: str, language: str) -> Option<Part> {
+    let first = std.num.parse_u64(text[..text.find("\t") ?? 0].clone()) ?? MAX_LINE
+    if first >= MAX_LINE { return .None }
+    let number = first
+    let code: Vec<str> = []
+    for line in text.lines() {
+        let rest = line.strip_prefix("$number") ?? "?"
+        // The last line loses its tab if there's nothing after it.
+        if !rest.is_empty() && !rest.starts_with("\t") { return .None }
+        code.push(if rest.is_empty() { "" } else { rest[1..].clone() })
+        number += 1
+    }
+    .Some(.Code { language: language.clone(), text: std.text.join(code, "\n"), first_line: .Some(first) })
+}
+
 /// The key that `by_question` has for the question a step asks, which has been cleaned in the step.
 priv fn question_key(step: Step, by_question: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
     let rest = by_question
@@ -227,14 +251,14 @@ priv fn agent_answer(details: std.json.Cursor) -> str fails { std.json.Bad } {
 }
 
 /// What a command changed: a diff of the files that have one, then the names of the others.
-priv fn file_changes(edits: std.json.Cursor) -> Vec<Part> fails { std.json.Bad } {
+priv fn file_changes(edits: std.json.Cursor, home: str) -> Vec<Part> fails { std.json.Bad } {
     let diff = std.bytes.Bytes.new()
     let seen = Set.new<str>()
     let files = edits.field("files")?
     while files.next_elem()? is .Some(file) {
         let one = std.bytes.Bytes.new()
         // One that can't be read is named with the others.
-        try { push_file_diff(file, mut one)? } catch { std.json.Bad { .. } => continue }
+        try { push_file_diff(file, home, mut one)? } catch { std.json.Bad { .. } => continue }
         diff.push_bytes(one.view_of())
         seen.insert(file.field("filePath")?.as_str()?)
     }
@@ -245,7 +269,7 @@ priv fn file_changes(edits: std.json.Cursor) -> Vec<Part> fails { std.json.Bad }
         let rest = changed
         while rest.next_elem()? is .Some(path) {
             let name = path.as_str()?
-            if !seen.contains(name) { others.push(clean_line(name)) }
+            if !seen.contains(name) { others.push(transcript.short_path(clean_line(name), home)) }
         }
     }
     let count = others.len()
@@ -257,8 +281,8 @@ priv fn file_changes(edits: std.json.Cursor) -> Vec<Part> fails { std.json.Bad }
 }
 
 /// Appends what changed in a file, as `diff -u` would print it.
-priv fn push_file_diff(file: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
-    let path = clean_line(file.field("filePath")?.as_str()?)
+priv fn push_file_diff(file: std.json.Cursor, home: str, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let path = path_in(file, "filePath", home)?
     out.push_str("--- ${if file.bool_or("created", false)? { "/dev/null" } else { path }}\n")
     out.push_str("+++ ${if file.bool_or("deleted", false)? { "/dev/null" } else { path }}\n")
     push_hunks(file.field("hunks")?, mut out)?

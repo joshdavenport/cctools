@@ -80,9 +80,9 @@ pub fn Record.result_details(r: Record) -> Option<std.json.Cursor> fails { std.j
 /// The first group of a record's ID: 8 characters, which almost never name two records.
 pub fn short_id(id: str) -> str { id[..id.find("-") ?? id.len()].clone() }
 
-/// `dir` with the home directory written as `~`.
-pub fn short_dir(dir: str, home: str) -> str {
-    if !home.is_empty() && dir.starts_with("$home/") { "~${dir[home.len()..]}" } else { dir.clone() }
+/// `path` with the home directory written as `~`.
+pub fn short_path(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
 }
 
 priv fn is_human(origin: std.json.Cursor) -> bool fails { std.json.Bad } { origin.str_or("kind", "")? == "human" }

@@ -69,7 +69,7 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     for i in 0..results.len() {
         let r: view Searched = results[i]
         // Only headers name the project, and finding its name means reading a file.
-        let project = if style.mode == .Messages && style.headers { transcript.short_dir(project_dir(r.source.folder, transcripts), home) } else { "" }
+        let project = if style.mode == .Messages && style.headers { transcript.short_path(project_dir(r.source.folder, transcripts), home) } else { "" }
         write_found(mut out, Source { label: r.source.label(), project, path: r.source.path.clone() }, r.found, style, i == 0)
     }
     std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?

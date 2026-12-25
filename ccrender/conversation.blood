@@ -7,6 +7,8 @@ pub struct Conversation {
     show: Show,
     /// Whether to join the lines of a reply, and put results under their calls.
     group: bool,
+    /// The reader's home directory, which paths show as `~`. `""` if it isn't known.
+    home: str,
     /// Where the last session has each reply from Claude, by the ID its lines share.
     priv replies: Map<str, u64> = Map.new<str, u64>(),
     /// Where the last session has each tool call with no result yet, by the ID it shares with its result.
@@ -119,14 +121,14 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
                 if is_off {
                     c.sessions[last].messages[at.message].blocks[at.block].tool.failed = b.failed()?
                 } else {
-                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record, cut_short)?
+                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record, cut_short, c.home)?
                 }
                 c.calls.remove(call_id)
                 continue
             }
         }
         if is_off { continue }
-        let .Some(block) = read_block(item, kind)? else { continue }
+        let .Some(block) = read_block(item, kind, c.home)? else { continue }
         let author: Author = match kind {
             .User => if record.in_subagent()? { .Prompt } else { .Person },
             .Assistant | .Thinking | .ToolUse => .Claude,
@@ -145,13 +147,13 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
 }
 
 /// An item ready to print, or `None` if it has nothing to show.
-priv fn read_block(item: transcript.Item, kind: transcript.Kind) -> Option<Block> fails { std.json.Bad } {
+priv fn read_block(item: transcript.Item, kind: transcript.Kind, home: str) -> Option<Block> fails { std.json.Bad } {
     let raw = std.bytes.Bytes.new()
     let .Block(b) = item else {
         push_item(item, mut raw)?
         return .Some(Block { kind, text: clean(raw.view_of()) })
     }
-    if kind == .ToolUse { return .Some(Block { kind, tool: read_call(b)? }) }
+    if kind == .ToolUse { return .Some(Block { kind, tool: read_call(b, home)? }) }
     if kind == .ToolResult { return .Some(Block { kind, tool: read_result(b)? }) }
     b.push_text(mut raw)?
     let text = clean(raw.view_of())
@@ -215,7 +217,7 @@ priv fn Conversation.message_for(mut c: Conversation, record: transcript.Record,
         c.sessions.push(Session {
             id: clean_line(record.session() ?? ""),
             subagent: clean_line(record.subagent() ?? ""),
-            directory: clean_line(record.directory() ?? ""),
+            directory: transcript.short_path(clean_line(record.directory() ?? ""), c.home),
             ts: ts.clone(),
         })
         c.forget()

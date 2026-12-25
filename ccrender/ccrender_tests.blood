@@ -560,9 +560,21 @@ test "Read is a path and highlighted code, numbered as in the file" {
         assert shown(["--color=always"], "$read$done")?.contains("\n  \x1b[2m│\x1b[0m \x1b[2m 9  \x1b[0m\x1b[35mconst\x1b[0m a = \x1b[33m1\x1b[0m\n")
         // Only the first row of a wrapped line has its number.
         assert shown(["--width=14", "--max-lines=4"], "$read$done")?.ends_with("\n  │  9  const\n  │     a = 1\n  │ 10\n  │     … 1 more line\n")
-        // Files that aren't text, and results without the details, are shown as they came.
+        // Without the details, the numbers are in the text.
+        let bare = result("a-2", "toolu_a", text)
+        assert shown([], "$read$bare")? == shown([], "$read$done")?
+        assert shown(["--color=always"], "$read$bare")? == shown(["--color=always"], "$read$done")?
+        for (odd, rows) in [
+            ("8\\tconst a\\n10\\tb", "8   const a\n  │ 10  b"),
+            ("8\\tconst a\\nand more", "8   const a\n  │ and more"),
+            ("eight\\tconst a", "eight   const a"),
+            ("8 const a", "8 const a"),
+            ("18446744073709551615\\ta\\nb", "18446744073709551615    a\n  │ b"),
+        ] {
+            assert shown([], "$read${result("a-2", "toolu_a", "\"$odd\"")}")? == "Claude\n  Read  /w/a.ts\n  │ $rows\n"
+        }
+        // Files that aren't text are shown as they came.
         assert shown([], "$read${detailed("a-2", "toolu_a", "[${image("image/png", 30)}]", r#"{"type":"image","file":{"base64":"AAAA"}}"#)}")? == "Claude\n  Read  /w/a.ts\n  │ [image: PNG, 30B]\n"
-        assert shown([], "$read${result("a-2", "toolu_a", r#""8\tconst a""#)}")? == "Claude\n  Read  /w/a.ts\n  │ 8   const a\n"
         assert shown([], "$read${detailed("a-2", "toolu_a", r#""The file is empty.""#, r#"{"type":"text","file":{"content":"","startLine":1}}"#)}")?.ends_with("\n  │ The file is empty.\n")
     }
 }
@@ -570,7 +582,7 @@ test "Read is a path and highlighted code, numbered as in the file" {
 test "Agent is a prompt, then whether it was launched or finished, with its answer" {
     provide { TestHost } {
         let agent = call("msg_1", "a-1", "toolu_a", "Agent", r#"{"description":"Find the bug","subagent_type":"Explore","prompt":"Read *all* of it.\n\n- a\n- b"}"#)
-        let asked = "Claude\n  Agent  Find the bug\n    Read all of it.\n\n    - a\n    - b\n"
+        let asked = "Claude\n  Agent  Explore · Find the bug\n    Read all of it.\n\n    - a\n    - b\n"
         assert shown([], agent)? == asked
         let launched = detailed("a-2", "toolu_a", r#"[{"type":"text","text":"Async agent launched successfully."}]"#, r#"{"isAsync":true,"status":"async_launched","agentId":"a1"}"#)
         assert shown([], "$agent$launched")? == "$asked  │ Launched in the background\n"
@@ -583,11 +595,13 @@ test "Agent is a prompt, then whether it was launched or finished, with its answ
         assert shown([], "$agent${detailed("a-2", "toolu_a", r#""sent""#, report)}")? == "$asked  │ Finished\n  │\n  │ Line 3.\n"
         assert shown([], "$agent${detailed("a-2", "toolu_a", r#""Waiting.""#, r#"{"status":"queued"}"#)}")? == "$asked  │ Waiting.\n"
         // The prompt and the answer each have the limit to themselves.
-        assert shown(["--max-lines=2"], "$agent$finished")? == "Claude\n  Agent  Find the bug\n    Read all of it.\n\n    … 2 more lines\n  │ Finished\n  │\n  │ It's in b.\n  │\n  │ … 3 more lines\n"
+        assert shown(["--max-lines=2"], "$agent$finished")? == "Claude\n  Agent  Explore · Find the bug\n    Read all of it.\n\n    … 2 more lines\n  │ Finished\n  │\n  │ It's in b.\n  │\n  │ … 3 more lines\n"
         // However long a line is, in code or not.
         let long = agent.replace("- a\\n- b", "```\\n${"x".repeat(100)}\\n```\\n\\n${"y".repeat(100)}")
-        assert shown(["--max-lines=3"], long)? == "Claude\n  Agent  Find the bug\n    Read all of it.\n\n      ${"x".repeat(54)}\n    … 4 more lines\n"
-        assert shown(["--max-lines=0"], agent)? == "Claude\n  Agent  Find the bug\n    … 4 more lines\n"
+        assert shown(["--max-lines=3"], long)? == "Claude\n  Agent  Explore · Find the bug\n    Read all of it.\n\n      ${"x".repeat(54)}\n    … 4 more lines\n"
+        assert shown(["--max-lines=0"], agent)? == "Claude\n  Agent  Explore · Find the bug\n    … 4 more lines\n"
+        assert shown(["--show=tools=short"], agent)? == "Claude\n  Agent  Explore · Find the bug\n"
+        assert shown([], agent.replace("\"subagent_type\":\"Explore\",", ""))?.starts_with("Claude\n  Agent  Find the bug\n")
     }
 }
 
@@ -624,6 +638,32 @@ test "a path or description too long to go beside the name goes under it" {
         assert shown(["--width=19"], read)? == "Claude\n  Read\n    /w/long/a.ts\n"
         assert shown(["--width=10"], "$read${failure("a-2", "toolu_a", r#""gone""#)}")? == "Claude\n  Read\n  failed\n    /w/long/a.ts\n  │ gone\n"
         assert shown(["--width=16"], call("msg_1", "a-1", "toolu_a", "Agent", r#"{"description":"Find every bug","prompt":"go"}"#))? == "Claude\n  Agent\n    Find every\n    bug\n    go\n"
+    }
+}
+
+test "paths in the home directory start with ~" {
+    provide { TestHost } {
+        for (tool, input) in [("Read", "{}"), ("Write", r#"{"content":""}"#), ("Edit", r#"{"old_string":"a","new_string":"b"}"#)] {
+            let text = call("msg_1", "a-1", "toolu_a", tool, input.replace("{", "{\"file_path\":\"/home/jo/w/a.ts\"${if input == "{}" { "" } else { "," }}"))
+            assert shown([], text)?.starts_with("Claude\n  $tool  ~/w/a.ts\n")
+            assert shown(["--show=tools=short"], text)? == "Claude\n  $tool  ~/w/a.ts\n"
+        }
+        let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"ls /home/jo/w"}"#)
+        let changed = r#"{"bashEditDiff":{"changedFiles":["/home/jo/w/a","/home/jo/b","/home/joan/c"],"files":[{"filePath":"/home/jo/w/a","hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":0,"lines":["-/home/jo"]}]}]}}"#
+        // What was typed, and what's in files, stays as it is.
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""/home/jo/w/a""#, changed)}")? == r#"Claude
+  $ ls /home/jo/w
+  │ /home/jo/w/a
+  │
+  │ --- ~/w/a
+  │ +++ ~/w/a
+  │ @@ -1,1 +1,0 @@
+  │ -/home/jo
+  │
+  │ Also changed:
+  │ ~/b
+  │ /home/joan/c
+"#
     }
 }
 
