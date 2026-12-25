@@ -24,3 +24,7 @@ just test since  # only tests whose name contains "since"
 ```
 
 `just` lists the rest. Each tool has its own folder, which is also a Blood package.
+
+## License
+
+[MIT](LICENSE)
