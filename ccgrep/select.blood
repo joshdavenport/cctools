@@ -2,7 +2,7 @@ namespace ccgrep
 
 /// Keeps the transcripts that `--session`, `--dir` and `--glob` ask for. A filter that matches
 /// nothing is a mistake to report, so it can't be read as "no results".
-pub fn select_transcripts(move all: Vec<Transcript>, o: Options) -> Vec<Transcript> needs { std.sys.Fs } fails { Usage } {
+pub fn select_transcripts(move all: Vec<Transcript>, o: Options) -> Vec<Transcript> needs { std.sys.Fs } fails { options.Usage } {
     for prefix in o.sessions { check_session(all, prefix)? }
     let folders: Option<std.Set<str>> = if o.dirs.is_empty() && o.globs.is_empty() { .None } else { .Some(select_folders(all, o)?) }
     all.retain { t =>
@@ -10,7 +10,7 @@ pub fn select_transcripts(move all: Vec<Transcript>, o: Options) -> Vec<Transcri
         wanted && (if folders is .Some(f) { f.contains(t.folder) } else { true })
     }
     if all.is_empty() && !o.sessions.is_empty() && folders.is_some() {
-        fail Usage { message: "no session matches every filter; --session, and -d or -g, must agree" }
+        fail options.Usage { message: "no session matches every filter; --session, and -d or -g, must agree" }
     }
     all
 }
@@ -23,16 +23,16 @@ priv fn any_session(t: Transcript, o: Options) -> bool {
     false
 }
 
-priv fn check_session(all: Vec<Transcript>, prefix: str) fails { Usage } {
+priv fn check_session(all: Vec<Transcript>, prefix: str) fails { options.Usage } {
     let matched = std.Set.new<str>()
     for t in all {
         if t.label().starts_with(prefix) { matched.insert(t.session.clone()) }
     }
-    if matched.len() == 0 { fail Usage { message: "no session starts with '$prefix'" } }
-    if matched.len() > 1 { fail Usage { message: "session '$prefix' is ambiguous: it matches ${matched.len()} sessions; use more of the ID" } }
+    if matched.len() == 0 { fail options.Usage { message: "no session starts with '$prefix'" } }
+    if matched.len() > 1 { fail options.Usage { message: "session '$prefix' is ambiguous: it matches ${matched.len()} sessions; use more of the ID" } }
 }
 
-priv fn select_folders(all: Vec<Transcript>, o: Options) -> std.Set<str> needs { std.sys.Fs } fails { Usage } {
+priv fn select_folders(all: Vec<Transcript>, o: Options) -> std.Set<str> needs { std.sys.Fs } fails { options.Usage } {
     let folders = std.Set.new<str>()
     for t in all { folders.insert(t.folder.clone()) }
     let out = std.Set.new<str>()
@@ -45,7 +45,7 @@ priv fn select_folders(all: Vec<Transcript>, o: Options) -> std.Set<str> needs {
                 out.insert(f.clone())
             }
         }
-        if !any { fail Usage { message: "no transcripts for directory '$dir'; use -g GLOB to match by project name" } }
+        if !any { fail options.Usage { message: "no transcripts for directory '$dir'; use -g GLOB to match by project name" } }
     }
     if o.globs.is_empty() { return out }
     let paths = [(f.clone(), project_dir(f, all)) for f in folders.items_view()]
@@ -58,7 +58,7 @@ priv fn select_folders(all: Vec<Transcript>, o: Options) -> std.Set<str> needs {
                 out.insert(p.0.clone())
             }
         }
-        if !any { fail Usage { message: "no project path matches '$glob'; globs match whole path components, so try '*$glob*'" } }
+        if !any { fail options.Usage { message: "no project path matches '$glob'; globs match whole path components, so try '*$glob*'" } }
     }
     out
 }
@@ -72,10 +72,10 @@ pub fn absolute(dir: str) -> str needs { std.sys.Fs } {
 
 /// A glob matches any run of whole path components, so `app` and `src/app` both find
 /// `/home/jo/src/app`. `*` and `?` stay inside one component, `**` crosses them.
-priv fn compile_glob(glob: str) -> regex.Matcher fails { Usage } {
+priv fn compile_glob(glob: str) -> regex.Matcher fails { options.Usage } {
     let source = std.text.join([escape_glob_part(part) for part in glob.split("**")], ".*")
     try { regex.Matcher.compile("(?:^|/)(?:$source)(?:/|$$)", regex.CompileOptions { budget: .Runtime })? } catch {
-        regex.Refused { why, .. } => fail Usage { message: "invalid glob '$glob': $why" }
+        regex.Refused { why, .. } => fail options.Usage { message: "invalid glob '$glob': $why" }
     }
 }
 

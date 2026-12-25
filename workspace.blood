@@ -1,1 +1,1 @@
-Workspace { members: ["ccgrep", "transcript"] }
+Workspace { members: ["ccgrep", "options", "transcript"] }

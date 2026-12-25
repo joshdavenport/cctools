@@ -1,0 +1,107 @@
+namespace options
+
+/// A mistake in how a tool was called, and what to do instead.
+pub struct Usage { pub message: str }
+
+/// How an option is spelled, and whether a value follows it. `opt` is the tool's own name for it.
+pub struct Flag<O> { pub opt: O, pub short: str = "", pub long: str, pub takes_value: bool = false }
+
+/// One option from the command line.
+pub struct Given<O> {
+    pub opt: O,
+    /// `""` for an option that takes none.
+    pub value: str,
+    /// The option as it was typed, for messages.
+    pub shown: str,
+}
+
+/// Reads a command line as grep would: `-C2`, `-io`, `--type=user`, and `--` before arguments
+/// that start with a dash.
+pub struct Reader {
+    /// The arguments that aren't options. Complete once [[Reader.next]] gives `None`.
+    pub positional: Vec<str> = [],
+    priv args: Vec<str>,
+    /// Named in messages.
+    priv tool: str,
+    priv at: u64 = 0,
+    /// Where the next option starts in a bundle of short ones, or 0 outside one.
+    priv bundle_at: u64 = 0,
+}
+
+pub fn Reader.new(tool: str, args: Vec<str>) -> Reader { Reader { tool: tool.clone(), args: args.clone() } }
+
+/// The next option, in the order given.
+pub fn Reader.next<O: Copy>(mut r: Reader, flags: [Flag<O>]) -> Option<Given<O>> fails { Usage } {
+    if r.bundle_at > 0 { return .Some(r.next_in_bundle(flags)?) }
+    while r.at < r.args.len() {
+        let arg = r.args[r.at].clone()
+        if arg == "--" {
+            for rest in r.args.view_of()[r.at + 1..] { r.positional.push(rest.clone()) }
+            r.at = r.args.len()
+            break
+        }
+        if arg == "-" || !arg.starts_with("-") {
+            r.positional.push(move arg)
+            r.at += 1
+            continue
+        }
+        if !arg.starts_with("--") {
+            r.bundle_at = 1
+            return .Some(r.next_in_bundle(flags)?)
+        }
+        r.at += 1
+        let eq = arg.find("=") ?? arg.len()
+        let shown = arg[..eq].clone()
+        let i = r.find_flag(flags, shown[2..], false, shown)?
+        let value = if eq < arg.len() {
+            if !flags[i].takes_value { fail Usage { message: "option '$shown' takes no value" } }
+            arg[eq + 1..].clone()
+        } else if flags[i].takes_value {
+            r.value_after(shown)?
+        } else {
+            ""
+        }
+        return .Some(Given { opt: flags[i].opt, value: move value, shown: move shown })
+    }
+    .None
+}
+
+/// The next of several short options in one argument: `-io`, `-C2`, `-tuser`.
+priv fn Reader.next_in_bundle<O: Copy>(mut r: Reader, flags: [Flag<O>]) -> Given<O> fails { Usage } {
+    let arg = r.args[r.at].clone()
+    let end = r.bundle_at + 1
+    while !arg.is_char_boundary(end) { end += 1 }
+    let name = arg[r.bundle_at..end].clone()
+    let shown = "-$name"
+    let i = r.find_flag(flags, name, true, shown)?
+    let takes_value = flags[i].takes_value
+    if !takes_value && end < arg.len() {
+        r.bundle_at = end
+    } else {
+        r.bundle_at = 0
+        r.at += 1
+    }
+    let value = if !takes_value { "" } else if end < arg.len() { arg[end..].clone() } else { r.value_after(shown)? }
+    Given { opt: flags[i].opt, value: move value, shown: move shown }
+}
+
+/// The next argument, as the value of the option `shown`.
+priv fn Reader.value_after(mut r: Reader, shown: str) -> str fails { Usage } {
+    if r.at == r.args.len() { fail Usage { message: "option '$shown' needs a value" } }
+    r.at += 1
+    r.args[r.at - 1].clone()
+}
+
+/// Where `flags` has the option called `name`.
+priv fn Reader.find_flag<O>(r: Reader, flags: [Flag<O>], name: str, short: bool, shown: str) -> u64 fails { Usage } {
+    for i in 0..flags.len() {
+        if !name.is_empty() && name == (if short { flags[i].short } else { flags[i].long }) { return i }
+    }
+    fail Usage { message: "unsupported option '$shown'; see ${r.tool} --help" }
+}
+
+pub fn parse_count(value: str, shown: str) -> u64 fails { Usage } {
+    try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Usage { message: "option '$shown' needs a number, not '$value'" }
+    }
+}

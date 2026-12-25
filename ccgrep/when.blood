@@ -8,10 +8,10 @@ priv const SECOND: i64 = 1000000000
 pub enum Edge { Start, End }
 
 /// Reads a `--since` or `--until` value into the form transcripts use.
-pub fn parse_when(value: str, edge: Edge) -> str needs { std.sys.Clock } fails { Usage } {
+pub fn parse_when(value: str, edge: Edge) -> str needs { std.sys.Clock } fails { options.Usage } {
     let ns = try { when_ns(value.trim(), edge)? } catch {
         std.Malformed { .. } | std.Overflow { .. } | std.sys.IoError { .. } =>
-            fail Usage { message: "can't read time '$value': use 2026-12-25, 2026-12-25T14:00 or an age like 30m, 12h, 2d, 1w" }
+            fail options.Usage { message: "can't read time '$value': use 2026-12-25, 2026-12-25T14:00 or an age like 30m, 12h, 2d, 1w" }
     }
     let utc = std.time.utc(std.time.Timestamp { ns })
     // Milliseconds, the precision transcripts use.

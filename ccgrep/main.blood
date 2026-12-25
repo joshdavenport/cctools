@@ -2,7 +2,7 @@ namespace ccgrep
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, StdoutReader } {
     try { run_search(args)? } catch {
-        Usage { message } => {
+        options.Usage { message } => {
             std.sys.Stdio.eprintln("ccgrep: $message")
             2
         }
@@ -15,7 +15,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
 
 priv struct Searched { source: Transcript, found: Found }
 
-priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, StdoutReader } fails { Usage, std.sys.IoError } {
+priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, StdoutReader } fails { options.Usage, std.sys.IoError } {
     let o = parse_args(args)?
     if o.help {
         std.sys.Stdio.write_out(HELP)?
@@ -28,11 +28,11 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         until: if o.until.is_empty() { "" } else { parse_when(o.until, .End)? },
     }
     if !sel.since.is_empty() && !sel.until.is_empty() && sel.since.cmp(sel.until) is .Greater {
-        fail Usage { message: "--since is later than --until, so nothing can match" }
+        fail options.Usage { message: "--since is later than --until, so nothing can match" }
     }
     let root = absolute(projects_root())
     let listing = try { list_transcripts(root, o.subagents || o.sessions.any { s => s.contains("/") })? } catch {
-        std.sys.IoError { .. } => fail Usage { message: "no transcripts at $root; set CLAUDE_CONFIG_DIR if they are elsewhere" }
+        std.sys.IoError { .. } => fail options.Usage { message: "no transcripts at $root; set CLAUDE_CONFIG_DIR if they are elsewhere" }
     }
     let Listing { transcripts: all, unreadable } = move listing
     let transcripts = select_transcripts(move all, o)?
@@ -98,9 +98,9 @@ priv fn shorten(dir: str, home: str) -> str {
     if !home.is_empty() && dir.starts_with("$home/") { "~${dir[home.len()..]}" } else { dir.clone() }
 }
 
-priv fn compile(o: Options) -> Query fails { Usage } {
+priv fn compile(o: Options) -> Query fails { options.Usage } {
     try { Query.compile(o.patterns, o.how, o.kinds, o.ids)? } catch {
-        regex.Refused { why, .. } => fail Usage { message: "invalid pattern '${std.text.join(o.patterns, "', '")}': $why" }
+        regex.Refused { why, .. } => fail options.Usage { message: "invalid pattern '${std.text.join(o.patterns, "', '")}': $why" }
     }
 }
 
@@ -108,7 +108,7 @@ priv struct Holders { found: Vec<Transcript> = [], unreadable: Vec<str> = [] }
 
 /// The transcripts holding the messages `--id` names. An ID that names none, or several, is a
 /// mistake to report, whatever the pattern, types and times say.
-priv fn find_ids(transcripts: Vec<Transcript>, ids: Vec<str>) -> Holders needs { std.sys.Fs, std.tasks.Tasks } fails { Usage } {
+priv fn find_ids(transcripts: Vec<Transcript>, ids: Vec<str>) -> Holders needs { std.sys.Fs, std.tasks.Tasks } fails { options.Usage } {
     let query = compile(Options { patterns: [""], kinds: KindSet.all(), ids: ids.clone() })?
     let Results { found, unreadable } = search_all(transcripts, query, Selection { kinds: KindSet.all() }, Reach {})
     // A set, because a forked session may repeat a message under the same ID.
@@ -118,12 +118,12 @@ priv fn find_ids(transcripts: Vec<Transcript>, ids: Vec<str>) -> Holders needs {
     }
     for id in ids {
         let matched = [n.clone() for n in named.items_view() if n.starts_with(id)]
-        if matched.is_empty() { fail Usage { message: "no message ID starts with '$id'" } }
+        if matched.is_empty() { fail options.Usage { message: "no message ID starts with '$id'" } }
         if matched.len() > 1 {
             matched.sort()
             let total = matched.len()
             matched.truncate(3)
-            fail Usage { message: "message ID '$id' is ambiguous: it matches $total messages, including ${std.text.join(matched, ", ")}" }
+            fail options.Usage { message: "message ID '$id' is ambiguous: it matches $total messages, including ${std.text.join(matched, ", ")}" }
         }
     }
     Holders { found: [r.source.clone() for r in found], unreadable: move unreadable }
