@@ -14,6 +14,7 @@ pub struct Options {
     dirs: Vec<str> = [],
     globs: Vec<str> = [],
     sessions: Vec<str> = [],
+    ids: Vec<str> = [],
     since: str = "",
     until: str = "",
     style: Style = Style {},
@@ -25,7 +26,7 @@ pub struct Options {
 @derive(Copy, Eq)
 priv enum Opt {
     Pattern, IgnoreCase, Fixed, Word, Types, TypesNot, Subagents, IncludeCurrent, Dir, Glob,
-    Session, Since, Until, After, Before, Around, Max, OnlyMatching, Json, Paths, Count, Quiet,
+    Session, Id, Since, Until, After, Before, Around, Max, OnlyMatching, Json, Paths, Count, Quiet,
     LineNumber, NoHeaders, Help,
     /// Accepted so habits from grep work; ccgrep already behaves this way.
     Habit,
@@ -34,7 +35,7 @@ priv enum Opt {
 /// How an option is spelled, and whether a value follows it.
 priv struct Flag { opt: Opt, short: str = "", long: str, takes_value: bool = false }
 
-priv const FLAGS: [Flag; 29] = [
+priv const FLAGS: [Flag; 30] = [
     Flag { opt: .Pattern, short: "e", long: "regexp", takes_value: true },
     Flag { opt: .IgnoreCase, short: "i", long: "ignore-case" },
     Flag { opt: .Fixed, short: "F", long: "fixed-strings" },
@@ -46,6 +47,7 @@ priv const FLAGS: [Flag; 29] = [
     Flag { opt: .Dir, short: "d", long: "dir", takes_value: true },
     Flag { opt: .Glob, short: "g", long: "glob", takes_value: true },
     Flag { opt: .Session, long: "session", takes_value: true },
+    Flag { opt: .Id, long: "id", takes_value: true },
     Flag { opt: .Since, long: "since", takes_value: true },
     Flag { opt: .Until, long: "until", takes_value: true },
     Flag { opt: .After, short: "A", long: "after-context", takes_value: true },
@@ -153,6 +155,7 @@ priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails {
         .Dir => p.o.dirs.push(move value),
         .Glob => p.o.globs.push(move value),
         .Session => p.o.sessions.push(move value),
+        .Id => p.o.ids.push(move value),
         .Since => p.o.since = move value,
         .Until => p.o.until = move value,
         .After => p.o.after = parse_count(value, shown)?,
@@ -181,9 +184,19 @@ priv fn Parser.finish(move p: Parser, move positional: Vec<str>) -> Options fail
         fail Usage { message: "unexpected argument '${positional[extra]}': ccgrep always searches all transcripts; use -d DIR to limit it to one project" }
     }
     p.o.patterns.append_move(move positional)
-    if p.o.patterns.is_empty() { fail Usage { message: "no pattern given; see ccgrep --help" } }
+    let by_id = !p.o.ids.is_empty()
+    if p.o.patterns.is_empty() {
+        if !by_id { fail Usage { message: "no pattern given; see ccgrep --help" } }
+        if p.spans { fail Usage { message: "-o needs a pattern" } }
+        p.o.patterns.push("")
+    }
+    if by_id {
+        // Naming a message is asking for it, so nothing is skipped by default.
+        p.o.subagents = true
+        p.o.include_current = true
+    }
     if p.spans && p.json { fail Usage { message: "-o and --json can't be combined: --json prints whole records" } }
-    p.o.kinds = (p.only ?? KindSet.chat()).minus(p.not)
+    p.o.kinds = (p.only ?? (if by_id { KindSet.all() } else { KindSet.chat() })).minus(p.not)
     if p.o.kinds.is_empty() { fail Usage { message: "-T removed every type; nothing is left to search" } }
     p.o.style.mode = if p.quiet { .Quiet } else if p.paths { .Paths } else if p.counts { .Counts } else if p.json { .Json } else if p.spans { .OnlyMatching } else { .Messages }
     move p.o

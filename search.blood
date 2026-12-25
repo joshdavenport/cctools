@@ -19,6 +19,7 @@ pub struct Reach { before: u64 = 0, after: u64 = 0, max: Option<u64> = .None, wa
 pub struct Hit {
     kind: Kind,
     ts: str,
+    id: str,
     /// The decoded text, or the whole JSONL line for `Want.Raw`.
     text: std.bytes.Bytes,
     /// Where the pattern matched in `text`; filled in only for `Want.Spans`.
@@ -41,11 +42,12 @@ pub fn search(d: [u8], query: Query, sel: Selection, reach: Reach) -> Option<Fou
     let rows = []
     let at = 0
     while at < d.len() && rows.len() < (reach.max ?? std.u64.MAX) {
-        let candidate = query.prefilter.next(d, at)
+        let candidate = query.next_candidate(d, at)
         if candidate >= d.len() { break }
         let row = row_at(d, candidate)
         at = row.to + 1
-        if read_message(d[row.from..row.to], sel, mut text).is_some() && regex.is_match_bytes(query.matcher, text.view_of()) { rows.push(row) }
+        let .Some(m) = read_message(d[row.from..row.to], sel, mut text) else { continue }
+        if query.matches(m, text.view_of()) { rows.push(row) }
     }
     if rows.is_empty() { return .None }
     let matches = rows.len()
@@ -67,7 +69,7 @@ pub fn search(d: [u8], query: Query, sel: Selection, reach: Reach) -> Option<Fou
                     if s.lo < s.hi { spans.push(s) }
                 }
             }
-            hits.push(Hit { kind: m.kind, ts: m.ts.clone(), text: move body, spans: move spans, line, matched: row.matched, gap: row.gap })
+            hits.push(Hit { kind: m.kind, ts: m.ts.clone(), id: m.id.clone(), text: move body, spans: move spans, line, matched: row.matched, gap: row.gap })
         }
     }
     .Some(Found { matches, last_active: last_active(d), hits: move hits })

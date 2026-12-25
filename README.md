@@ -9,6 +9,13 @@ ccgrep -d . -t tool-use 'git push'          # commands Claude ran in this projec
 ccgrep -C1 -t default,tool-result 'ENOENT'  # with the message either side
 ```
 
+Headers and `-o` lines carry a short message ID, which fetches that message again:
+
+```sh
+ccgrep --id 3f9a1c2e         # its text, whatever its type
+ccgrep --id 3f9a1c2e --json  # its original JSONL record
+```
+
 `ccgrep --help` describes the options. The main differences from grep:
 
 - The unit is a message, not a line. Matching, `-A`/`-B`/`-C`, `-m` and `-c` all count messages.

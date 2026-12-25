@@ -44,6 +44,11 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     }
     let Listing { transcripts: all, unreadable } = move listing
     let transcripts = select_transcripts(move all, o)?
+    if !o.ids.is_empty() {
+        let holders = find_ids(transcripts, o.ids)?
+        transcripts = move holders.found
+        unreadable.append_move(move holders.unreadable)
+    }
     // An agent searching its own history would otherwise find the request that made it search.
     let current = if o.include_current || !o.sessions.is_empty() { "" } else { std.sys.Env.var("CLAUDE_CODE_SESSION_ID") ?? "" }
     let Results { found: results, unreadable: unread } = search_all([t.clone() for t in transcripts if t.session != current], query, sel, reach)
@@ -77,9 +82,34 @@ priv fn shorten(dir: str, home: str) -> str {
 }
 
 priv fn compile(o: Options) -> Query fails { Usage } {
-    try { Query.compile(o.patterns, o.how, o.kinds)? } catch {
+    try { Query.compile(o.patterns, o.how, o.kinds, o.ids)? } catch {
         regex.Refused { why, .. } => fail Usage { message: "invalid pattern '${std.text.join(o.patterns, "', '")}': $why" }
     }
+}
+
+priv struct Holders { found: Vec<Transcript> = [], unreadable: Vec<str> = [] }
+
+/// The transcripts holding the messages `--id` names. An ID that names none, or several, is a
+/// mistake to report, whatever the pattern, types and times say.
+priv fn find_ids(transcripts: Vec<Transcript>, ids: Vec<str>) -> Holders needs { std.sys.Fs, std.tasks.Tasks } fails { Usage } {
+    let query = compile(Options { patterns: [""], kinds: KindSet.all(), ids: ids.clone() })?
+    let Results { found, unreadable } = search_all(transcripts, query, Selection { kinds: KindSet.all() }, Reach {})
+    // A set, because a forked session may repeat a message under the same ID.
+    let named = std.Set.new<str>()
+    for r in found {
+        for h in r.found.hits { named.insert(h.id.clone()) }
+    }
+    for id in ids {
+        let matched = [n.clone() for n in named.items_view() if n.starts_with(id)]
+        if matched.is_empty() { fail Usage { message: "no message ID starts with '$id'" } }
+        if matched.len() > 1 {
+            matched.sort()
+            let total = matched.len()
+            matched.truncate(3)
+            fail Usage { message: "message ID '$id' is ambiguous: it matches $total messages, including ${std.text.join(matched, ", ")}" }
+        }
+    }
+    Holders { found: [r.source.clone() for r in found], unreadable: move unreadable }
 }
 
 priv struct Results { found: Vec<Searched> = [], unreadable: Vec<str> = [] }

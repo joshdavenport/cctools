@@ -1,11 +1,12 @@
 namespace ccgrep
 
 priv const HELP: str = r#"Usage: ccgrep [OPTIONS] PATTERN
+       ccgrep [OPTIONS] --id ID [PATTERN]
 
 Search Claude Code transcripts, from any directory. By default it searches what people and
 Claude wrote, in every project, and prints each matching message in full under a header:
 
-  SESSION-ID  PROJECT  DATE TIME  TYPE
+  SESSION-ID  PROJECT  DATE TIME  TYPE  MESSAGE-ID
 
 Patterns are ripgrep-style regexes and case-sensitive. ^ and $ match at every line of a message.
 
@@ -23,18 +24,20 @@ What to search:
   --subagents      Search subagent transcripts too
   --include-current  Search the session running this command, skipped by default
 
-Which sessions:
+Which sessions and messages:
   -d DIR           Sessions started in this directory (-d . for here)
   -g GLOB          Projects with a path component matching GLOB, e.g. -g 'shop*'
                      -d and -g can repeat and combine; any one of them may match
   --session ID     One session, by ID or unique prefix
+  --id ID          One message, by ID or unique prefix; can repeat. Finds any type in any
+                     session, subagents and the current one included
   --since TIME     Messages from TIME on: 2026-12-25, 2026-12-25T14:00, 30m, 12h, 2d, 1w
   --until TIME     Messages up to TIME, inclusive
 
 Output:
   -A, -B, -C NUM   Show NUM messages after, before or around each match
   -m NUM           Stop after NUM matching messages per session
-  -o               Print only the matching text, as SESSION-ID:TYPE:TEXT
+  -o               Print only the matching text, as SESSION-ID:TYPE:MESSAGE-ID:TEXT
   -l               Print only the paths of matching transcripts
   -c               Print the number of matching messages per session
   -n               Add the message's line number in the JSONL file
@@ -48,5 +51,6 @@ Examples:
   ccgrep -i 'rate limit' --since 1w
   ccgrep -d . -t tool-use 'git push'          Commands Claude ran in this project
   ccgrep -C1 -t default,tool-result 'ENOENT'  With the message either side
+  ccgrep --id 3f9a1c2e --json                 One message, as its original record
   ccgrep -o '.{0,80}deadlock.{0,80}'          Short excerpts from long messages
 "#

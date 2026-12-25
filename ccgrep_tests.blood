@@ -231,11 +231,11 @@ test "-m limits matches per session and keeps context after the last" {
     }
 }
 
-test "-o prints each match with its session and type" {
+test "-o prints each match with its session, type and message ID" {
     provide { TestHost } {
         put_sessions()?
-        assert ran(["-o", "--session", S1, "needle [CD]"])?.out == "$S1:assistant:needle C\n$S1:assistant:needle D\n"
-        assert ran(["-on", "--session", S1, "needle [CD]"])?.out == "$S1:assistant:8:needle C\n$S1:assistant:8:needle D\n"
+        assert ran(["-o", "--session", S1, "needle [CD]"])?.out == "$S1:assistant::needle C\n$S1:assistant::needle D\n"
+        assert ran(["-on", "--session", S1, "needle [CD]"])?.out == "$S1:assistant::8:needle C\n$S1:assistant::8:needle D\n"
         assert ran(["-oh", "needle [CD]"])?.out == "needle C\nneedle D\n"
     }
 }
@@ -312,6 +312,68 @@ test "--session takes a unique prefix" {
         assert clash.code == 2
         assert clash.err == "ccgrep: no session matches every filter; --session, and -d or -g, must agree\n"
         assert ran(["--session", "9", "needle"])?.err == "ccgrep: no session starts with '9'\n"
+    }
+}
+
+const M1: str = "3f9a1c2e-1111-4000-8000-000000000001"
+const M2: str = "3f9a1c2e-2222-4000-8000-000000000002"
+const M3: str = "b0000000-3333-4000-8000-000000000003"
+
+/// A record with a message ID, which Claude Code writes on everything ccgrep searches.
+fn with_id(id: str, record: str) -> str { record.replace("\"isSidechain\":false", "\"parentUuid\":\"$M3\",\"uuid\":\"$id\"") }
+
+/// Two messages whose IDs share a prefix, and a tool call in a subagent.
+fn put_ids() needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$PROJ/$S1.jsonl", [
+        with_id(M1, human("2026-12-01T09:00:00.000Z", "one")),
+        with_id(M2, said("2026-12-01T09:01:00.000Z", "two, not \\\"uuid\\\":\\\"b0")),
+    ])?
+    put("$PROJ/$S1/subagents/agent-a1.jsonl", [
+        with_id(M3, reply("2026-12-01T09:02:00.000Z", r#"{"type":"tool_use","name":"Bash","input":{"command":"ls","uuid":"3f9a1c2e-1"}}"#)),
+    ])?
+}
+
+test "headers end with a short message ID" {
+    provide { TestHost } {
+        put_ids()?
+        assert ran(["-n", "one"])?.out == "$S1  ~/src/app  2026-12-01 09:00  user  3f9a1c2e  line 1\none\n"
+    }
+}
+
+test "--id prints one message, whatever its type or session" {
+    provide { TestHost } {
+        put_ids()?
+        std.sys.Env.Test.set("CLAUDE_CODE_SESSION_ID", S1)
+        assert ran(["--id", M1])?.out == "$S1  ~/src/app  2026-12-01 09:00  user  3f9a1c2e\none\n"
+        assert ran(["--id=3f9a1c2e-1", "-h"])?.out == "one\n"
+        assert ran(["--id", "b0", "-h"])?.out == "Bash\ncommand: ls\nuuid: 3f9a1c2e-1\n"
+        assert ran(["--id", "b0", "--id", M1, "-h"])?.out == "Bash\ncommand: ls\nuuid: 3f9a1c2e-1\none\n"
+        assert ran(["--id", M1, "--json"])?.out == with_id(M1, human("2026-12-01T09:00:00.000Z", "one"))
+        assert ran(["--id", M1, "-h", "-A1"])?.out.starts_with("one\ntwo")
+    }
+}
+
+test "--id narrows like any other filter" {
+    provide { TestHost } {
+        put_ids()?
+        assert ran(["--id", M1, "-o", "n."])?.out == "$S1:user:3f9a1c2e:ne\n"
+        assert ran(["--id", M1, "-on", "n."])?.out == "$S1:user:3f9a1c2e:1:ne\n"
+        assert ran(["--id", M1, "two"])?.code == 1
+        assert ran(["--id", M1, "-t", "assistant"])?.code == 1
+        assert ran(["--id", M1, "-o"])?.err == "ccgrep: -o needs a pattern\n"
+    }
+}
+
+test "an unknown or ambiguous --id exits 2" {
+    provide { TestHost } {
+        put_ids()?
+        let many = ran(["--id", "3f9a1c2e"])?
+        assert many.code == 2
+        assert many.out == ""
+        assert many.err == "ccgrep: message ID '3f9a1c2e' is ambiguous: it matches 2 messages, including $M1, $M2\n"
+        let none = ran(["--id", M1, "--id", "77"])?
+        assert none.code == 2
+        assert none.err == "ccgrep: no message ID starts with '77'\n"
     }
 }
 

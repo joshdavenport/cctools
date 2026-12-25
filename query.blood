@@ -1,13 +1,14 @@
 namespace ccgrep
 
 /// A compiled pattern plus the cheap test that decides which records are worth decoding.
-pub struct Query { matcher: regex.Matcher, prefilter: Prefilter }
+/// With `ids`, only messages whose ID starts with one of them can match.
+pub struct Query { matcher: regex.Matcher, prefilter: Prefilter, ids: Vec<str> }
 
 @derive(Copy)
 pub struct PatternOptions { fixed: bool = false, word: bool = false, ignore_case: bool = false }
 
 /// Several patterns match when any one does. `^` and `$` match at every text line.
-pub fn Query.compile(patterns: Vec<str>, how: PatternOptions, kinds: KindSet) -> Query fails { regex.Refused } {
+pub fn Query.compile(patterns: Vec<str>, how: PatternOptions, kinds: KindSet, ids: Vec<str>) -> Query fails { regex.Refused } {
     let arms = [if how.fixed { escape(p) } else { p.clone() } for p in patterns]
     // Checked alone first, so `a)(b` can't borrow the grouping added below.
     for arm in arms { regex.parse_runtime(arm)? }
@@ -16,7 +17,32 @@ pub fn Query.compile(patterns: Vec<str>, how: PatternOptions, kinds: KindSet) ->
     let parsed = regex.parse_runtime(flagged)?
     let prefilter = Prefilter.from_literals(parsed.info().required_literals, kinds)
     let matcher = regex.Matcher.compile(flagged, regex.CompileOptions { word: how.word, budget: .Runtime })?
-    Query { matcher: move matcher, prefilter: move prefilter }
+    Query { matcher: move matcher, prefilter: move prefilter, ids: ids.clone() }
+}
+
+/// The next offset at or after `from` inside a record that could match, or `d.len()`.
+pub fn Query.next_candidate(q: Query, d: [u8], from: u64) -> u64 {
+    if q.ids.is_empty() { return q.prefilter.next(d, from) }
+    // Quotes inside JSON text are escaped, so this only ever finds a real key.
+    let key = "\"uuid\":\""
+    let at = std.bytes.find(d, from, d.len(), key)
+    while at < d.len() {
+        let value = at + key.len()
+        if has_prefix(d[value..], q.ids) { return at }
+        at = std.bytes.find(d, value, d.len(), key)
+    }
+    d.len()
+}
+
+pub fn Query.matches(q: Query, m: Message, text: [u8]) -> bool {
+    (q.ids.is_empty() || has_prefix(m.id, q.ids)) && regex.is_match_bytes(q.matcher, text)
+}
+
+priv fn has_prefix(d: [u8], prefixes: Vec<str>) -> bool {
+    for p in prefixes {
+        if d.starts_with(p) { return true }
+    }
+    false
 }
 
 priv fn escape(s: str) -> str {

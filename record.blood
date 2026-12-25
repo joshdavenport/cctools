@@ -52,7 +52,7 @@ priv fn Selection.covers(s: Selection, ts: [u8]) -> bool {
     (s.since.is_empty() || !(std.bytes.cmp(ts, s.since) is .Less)) && (s.until.is_empty() || !(std.bytes.cmp(ts, s.until) is .Greater))
 }
 
-pub struct Message { kind: Kind, ts: str }
+pub struct Message { kind: Kind, ts: str, id: str }
 
 /// Reads one JSONL record, leaving its selected text in `text`. `None` when the record is
 /// outside `sel`, holds no text, or isn't valid JSON (a line still being written).
@@ -64,6 +64,7 @@ pub fn read_message(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Op
 priv fn read_record(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Option<Message> fails { std.json.Bad } {
     let kind = ""
     let ts = ""
+    let id = ""
     let flagged = false
     let doc = std.json.Cursor.new(line)
     let fields = doc
@@ -72,6 +73,8 @@ priv fn read_record(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Op
             kind = f.value.as_str()?
         } else if std.json.key_eq(f.key_raw, "timestamp") {
             ts = f.value.as_str()?
+        } else if std.json.key_eq(f.key_raw, "uuid") {
+            id = f.value.as_str()?
         } else if std.json.key_eq(f.key_raw, "isMeta") || std.json.key_eq(f.key_raw, "isCompactSummary") {
             flagged = flagged || f.value.as_bool()?
         }
@@ -97,7 +100,7 @@ priv fn read_record(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Op
     }
     if text.is_empty() { return .None }
     let .Some(first) = out.first else { return .None }
-    .Some(Message { kind: first, ts })
+    .Some(Message { kind: first, ts, id })
 }
 
 priv fn is_human(origin: std.json.Cursor) -> bool fails { std.json.Bad } { origin.str_or("kind", "")? == "human" }
