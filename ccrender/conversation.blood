@@ -49,11 +49,13 @@ pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
         at = to + 1
         number += 1
         if line.is_empty() { continue }
-        let record = try { transcript.Record.read(line)? } catch { std.json.Bad { .. } => {
-            // One of a shape we don't know has nothing to show, nor has one still being written.
-            if is_object(line) || (at > end && line.starts_with("{")) { continue }
+        if !is_object(line) {
+            // Still being written. Every record starts with a key.
+            if at > end && line[0] == '{' && (line.len() == 1 || line[1] == '"') { break }
             fail NotJsonl { line: number }
-        } }
+        }
+        // A record of a shape we don't know has nothing to show.
+        let record = try { transcript.Record.read(line)? } catch { std.json.Bad { .. } => continue }
         let found = try { message_of(record)? } catch { std.json.Bad { .. } => .None }
         if move found is .Some(m) { c.push(record, move m) }
     }

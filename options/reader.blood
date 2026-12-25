@@ -1,6 +1,6 @@
 namespace options
 
-/// A mistake in how a tool was called, and what to do instead.
+/// A mistake in how a tool was called or what it was given, and what to do instead.
 pub struct Usage { pub message: str }
 
 /// How an option is spelled, and whether a value follows it. `opt` is the tool's own name for it.

@@ -12,12 +12,13 @@ Each message has a name line, and each session a title bar:
   Claude  TIME  MESSAGE-ID  MODEL  CONTEXT-SIZE
 
 ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context size is how
-much Claude read to write the reply.
+much Claude read to write the reply. Messages are from You or Claude, or in a subagent's
+transcript, a Prompt that Claude wrote to it.
 
 Options:
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;
                      or none. Default: all of them
-  --width N        Columns to wrap text to. Default: the terminal's width, up to 100
+  --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100
   --color WHEN     auto, always or never. Default: auto, which colors only a terminal, and
                      only if NO_COLOR isn't set
 

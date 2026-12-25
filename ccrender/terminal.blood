@@ -25,13 +25,11 @@ pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std
 }
 
 priv fn write_title(mut out: str, s: Session, layout: Layout) needs { std.sys.Clock } {
-    let details: Vec<str> = []
-    // A space pads days below 10.
-    if !s.ts.is_empty() { details.push(transcript.local_time(s.ts, "%e %b %Y").trim_start()) }
-    if !s.id.is_empty() { details.push("session ${transcript.short_id(s.id)}") }
-    let parts = []
+    let parts: Vec<str> = []
     if !s.directory.is_empty() { parts.push(transcript.short_dir(s.directory, layout.home)) }
-    for d in details { parts.push(d.clone()) }
+    // A space pads days below 10.
+    if !s.ts.is_empty() { parts.push(transcript.local_time(s.ts, "%e %b %Y").trim_start()) }
+    if !s.id.is_empty() { parts.push("session ${transcript.short_id(s.id)}") }
     let whole = "━━ ${std.text.join(parts, " · ")}"
     if whole.str_width() <= layout.width || parts.len() < 2 {
         write_bar(mut out, whole, layout)
@@ -54,23 +52,23 @@ priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clo
         .Claude => ("Claude", CLAUDE),
         .Prompt => ("Prompt", PERSON),
     }
-    let when: Vec<str> = []
-    if layout.fields.time && !m.ts.is_empty() { when.push(transcript.local_time(m.ts, "%H:%M")) }
-    if layout.fields.id && !m.id.is_empty() { when.push(transcript.short_id(m.id)) }
-    let how: Vec<str> = []
-    if layout.fields.model && !m.model.is_empty() { how.push(m.model.strip_prefix("claude-") ?? m.model.clone()) }
-    if layout.fields.context && m.context > 0 { how.push("${short_count(m.context)} tokens") }
+    let origin: Vec<str> = []
+    if layout.fields.time && !m.ts.is_empty() { origin.push(transcript.local_time(m.ts, "%H:%M")) }
+    if layout.fields.id && !m.id.is_empty() { origin.push(transcript.short_id(m.id)) }
+    let cost: Vec<str> = []
+    if layout.fields.model && !m.model.is_empty() { cost.push(m.model.strip_prefix("claude-") ?? m.model.clone()) }
+    if layout.fields.context && m.context > 0 { cost.push("${short_count(m.context)} tokens") }
     let details = ""
-    for d in when { details.push("  $d") }
-    for d in how { details.push("  $d") }
+    for d in origin { details.push("  $d") }
+    for d in cost { details.push("  $d") }
     if name.len() + details.str_width() <= layout.width {
         out.push(paint(name, color, layout))
         write_line(mut out, details, DIM, layout)
         return
     }
     write_line(mut out, name, color, layout)
-    write_stacked(mut out, when, layout)
-    write_stacked(mut out, how, layout)
+    write_stacked(mut out, origin, layout)
+    write_stacked(mut out, cost, layout)
 }
 
 /// The details on a line of their own, or on one each if that's too long.
@@ -109,7 +107,7 @@ priv fn paint(text: str, color: str, layout: Layout) -> str {
     if layout.color && !text.is_empty() { "$color$text$RESET" } else { text.clone() }
 }
 
-/// A count to three figures or so: `850`, `212k`, `1.2M`.
+/// A rounded count: `850`, `212k`, `1.2M`.
 priv fn short_count(n: u64) -> str {
     if n < 1000 { return "$n" }
     // From here up, rounding would give `1000k`.

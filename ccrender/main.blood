@@ -45,7 +45,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
 
 priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage } {
     try { c.add(data)? } catch {
-        NotJsonl { line } => fail options.Usage { message: "line $line of $source isn't JSON, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json" }
+        NotJsonl { line } => fail options.Usage { message: "line $line of $source isn't a JSON record, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json" }
     }
 }
 
@@ -59,14 +59,14 @@ priv fn layout_for(o: Options) -> Layout needs { std.sys.Env, std.sys.Stdio, std
 }
 
 /// Longer lines than this are tiring to read.
-priv const READABLE: u64 = 100
+priv const MAX_DEFAULT_WIDTH: u64 = 100
 
 /// Used when there's no terminal to ask.
-priv const FALLBACK: u64 = 80
+priv const FALLBACK_WIDTH: u64 = 80
 
 priv fn default_width() -> u64 needs { std.sys.Env, std.sys.Tty } {
     let columns = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "") ?? 0
-    std.num.min(if columns > 0 { columns } else { terminal_width() ?? FALLBACK }, READABLE)
+    std.num.min(if columns > 0 { columns } else { terminal_width() ?? FALLBACK_WIDTH }, MAX_DEFAULT_WIDTH)
 }
 
 /// Asks each standard stream, since the output may be piped to a pager.

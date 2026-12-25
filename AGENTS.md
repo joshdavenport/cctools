@@ -5,8 +5,8 @@ Use the `just` recipes instead of calling `blood` for these; `just` lists them a
 
 - Run `just check` very frequently, after every small edit. It runs `blood check`, which catches syntax, type and borrow checker errors and is optimized to be _extremely fast_.
 - `just test 'some words'` runs only the tests whose name contains that text.
-- `just verify` (typecheck, lint, all tests) before committing.
-- `just install` replaces the `ccgrep` on the user's PATH, so run it only when asked.
+- `just verify` (typecheck, lint, all tests, and both built tools piped together) before committing.
+- `just install` replaces the `ccgrep` and `ccrender` on the user's PATH, so run it only when asked.
 
 ## Organisation
 

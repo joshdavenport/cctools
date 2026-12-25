@@ -41,9 +41,12 @@ pub fn parse_args(args: Vec<str>) -> Options fails { options.Usage } {
     o
 }
 
+priv const MAX_WIDTH: u64 = 10_000
+
 priv fn parse_width(value: str, shown: str) -> u64 fails { options.Usage } {
     let width = options.parse_count(value, shown)?
-    if width == 0 { fail options.Usage { message: "option '$shown' needs a number above 0" } }
+    // The title bar fills the width, so there has to be a limit.
+    if width == 0 || width > MAX_WIDTH { fail options.Usage { message: "option '$shown' needs a number from 1 to $MAX_WIDTH" } }
     width
 }
 

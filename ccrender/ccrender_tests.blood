@@ -170,14 +170,16 @@ test "input that isn't JSONL exits 2 and suggests ccgrep --json" {
         let r = ran([])?
         assert r.code == 2
         assert r.out == ""
-        assert r.err == "ccrender: line 1 of standard input isn't JSON, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json\n"
+        assert r.err == "ccrender: line 1 of standard input isn't a JSON record, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json\n"
         std.sys.write_text("/notes.txt", "${exchange()}\nplain words")?
         let file = ran(["/notes.txt"])?
         assert file.code == 2
         assert file.out == ""
-        assert file.err.starts_with("ccrender: line 4 of /notes.txt isn't JSON, ")
-        std.sys.write_text("/list.json", "[1, 2]\n")?
-        assert ran(["/list.json"])?.code == 2
+        assert file.err.starts_with("ccrender: line 4 of /notes.txt isn't a JSON record, ")
+        for line in ["[1, 2]", "{like: json}", "{\"type\":\"user\"} and more\n{}"] {
+            std.sys.write_text("/other.txt", line)?
+            assert ran(["/other.txt"])?.code == 2
+        }
     }
 }
 
@@ -213,7 +215,8 @@ test "mistakes in the options are worded as ccgrep words them" {
         assert flag.err == "ccrender: unsupported option '-v'; see ccrender --help\n"
         assert ran(["--width"])?.err == "ccrender: option '--width' needs a value\n"
         assert ran(["--width", "wide"])?.err == "ccrender: option '--width' needs a number, not 'wide'\n"
-        assert ran(["--width=0"])?.err == "ccrender: option '--width' needs a number above 0\n"
+        assert ran(["--width=0"])?.err == "ccrender: option '--width' needs a number from 1 to 10000\n"
+        assert ran(["--width=10000000000"])?.err == "ccrender: option '--width' needs a number from 1 to 10000\n"
         assert ran(["--help=me"])?.err == "ccrender: option '--help' takes no value\n"
         assert ran(["--color", "red"])?.err == "ccrender: unknown color setting 'red': use auto, always or never\n"
         assert ran(["--fields", "id,cost"])?.err == "ccrender: unknown field 'cost': use time, id, model and context, or none\n"
