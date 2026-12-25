@@ -387,7 +387,7 @@ test "headings, emphasis and inline code are styled, and keep the marks that mat
 
 test "line breaks and indentation stay as they were written" {
     provide { TestHost } {
-        assert text_rows("60", r#"def f():\n    return *1*\n\n> a\n>   b\nc"#)? == "  def f():\n      return 1\n\n    a\n      b\n    c\n"
+        assert text_rows("60", r#"def f():\n    return *1*\n\n> a\n>   b\nc"#)? == "  def f():\n      return 1\n\n  ▎ a\n  ▎   b\n  ▎ c\n"
     }
 }
 
@@ -407,7 +407,7 @@ test "a link defined on a line of its own keeps that line" {
         assert text_rows("60", "[ERROR]: timeout")? == "  [ERROR]: timeout\n"
         assert text_rows("60", r#"See [it][1].\n\n- [b]: /b\n- c\n\n[1]: https://x.dev"#)? == "  See it (https://x.dev).\n\n  - [b]: /b\n  - c\n\n  [1]: https://x.dev\n"
         assert text_rows("60", r#"[ERROR]: timeout\nretrying"#)? == "  [ERROR]: timeout\n\n  retrying\n"
-        assert text_rows("60", r#"> [ERROR]:\n> timeout\n> retrying\n\n[1]:\n  https://x.dev"#)? == "    [ERROR]:\n    timeout\n\n    retrying\n\n  [1]:\n  https://x.dev\n"
+        assert text_rows("60", r#"> [ERROR]:\n> timeout\n> retrying\n\n[1]:\n  https://x.dev"#)? == "  ▎ [ERROR]:\n  ▎ timeout\n  ▎\n  ▎ retrying\n\n  [1]:\n  https://x.dev\n"
     }
 }
 
@@ -440,11 +440,38 @@ test "lists keep their numbers, nesting and checkboxes, with wrapped rows under 
     }
 }
 
-test "quotes are indented, and dim in color" {
+test "quotes have a bar beside every row, and are dim in color" {
     provide { TestHost } {
-        assert text_rows("16", r#"Said:\n> one two three\n>\n> > *four*\n\nend"#)? == "  Said:\n\n    one two\n    three\n\n      four\n\n  end\n"
-        assert colored_rows("60", "> a *b* `c`")? == "    \x1b[2ma \x1b[0m\x1b[2;3mb\x1b[0m\x1b[2m \x1b[0m\x1b[2;36mc\x1b[0m\n"
-        assert text_rows("60", ">")? == "  >\n"
+        assert text_rows("16", r#"Said:\n> one two three\n>\n> > *four*\n> > ```\n> > a\n> >\n> > b\n> > ```\n\n> five\n\nend"#)? == r#"  Said:
+
+  ▎ one two
+  ▎ three
+  ▎
+  ▎ ▎ four
+  ▎ ▎
+  ▎ ▎   a
+  ▎ ▎
+  ▎ ▎   b
+
+  ▎ five
+
+  end
+"#
+        assert text_rows("60", r#"> 1. a\n>\n>    b\n> 2. c\n\n- > d\n  > e\n\n  f"#)? == r#"  ▎ 1. a
+  ▎
+  ▎    b
+  ▎
+  ▎ 2. c
+
+  - ▎ d
+    ▎ e
+
+    f
+"#
+        // Indentation stops at half the width, so a third bar has no room.
+        assert text_rows("12", r#"> > > a\n> > > - b\n> > >   c"#)? == "  ▎ ▎ a\n  ▎ ▎\n  ▎ ▎- b\n  ▎ ▎  c\n"
+        assert text_rows("60", r#">\n\n- >\n\n  a"#)? == "  ▎\n\n  - ▎\n\n    a\n"
+        assert colored_rows("60", "> a *b* `c`")? == "  \x1b[2m▎\x1b[0m \x1b[2ma \x1b[0m\x1b[2;3mb\x1b[0m\x1b[2m \x1b[0m\x1b[2;36mc\x1b[0m\n"
     }
 }
 
@@ -465,7 +492,7 @@ test "code keeps its lines and spacing, however long, under its language" {
         let text = r#"Run:\n```sh\nls  -l   /a/long/path\n\n\tgo\n```\n1. x\n   ```\n   y\n   ```"#
         assert text_rows("12", text)? == "  Run:\n\n  sh\n    ls  -l   /a/long/path\n\n        go\n\n  1. x\n       y\n"
         // Tabs count from the start of the code, not of the line it's on.
-        assert text_rows("60", r#"1. a\n   ```\n   \tb\n   \t\tc\n   ```\n\n> ```\n> \td\n> ```"#)? == "  1. a\n           b\n               c\n\n          d\n"
+        assert text_rows("60", r#"1. a\n   ```\n   \tb\n   \t\tc\n   ```\n\n> ```\n> \td\n> ```"#)? == "  1. a\n           b\n               c\n\n  ▎       d\n"
         // Text after an opening fence isn't lost.
         assert text_rows("60", r#"```error: it broke\nhere```"#)? == "  error: it broke\n    here```\n"
     }

@@ -12,7 +12,7 @@ pub fn write_markdown(mut out: str, text: str, width: u64, color: bool) {
         }
     }
     d.keep_definitions(md.Span { start: text.len(), end: text.len() })
-    // Some Markdown shows nothing, such as a lone `>`.
+    // Some Markdown shows nothing, such as a lone `#`.
     if d.page.out.is_empty() { d.page.text(plain(untabbed(text))) }
     out.push(d.page.out)
 }
@@ -74,11 +74,11 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
         }
         .Quote { count } => {
             d.page.block()
-            for _ in 0..count { d.page.enter("  ", false) }
+            for _ in 0..count { d.page.enter_quote() }
             d.quotes += count
         }
         .EndQuote { count } => {
-            for _ in 0..count { d.page.leave() }
+            for _ in 0..count { d.page.leave_quote() }
             d.quotes -= count
         }
         .Item { kind, position, task } => {

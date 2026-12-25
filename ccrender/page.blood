@@ -1,27 +1,28 @@
 namespace ccrender
 
 /// Rows of text, indented by the lists and quotes they are in, with blank lines between blocks.
+/// A quote has a bar beside each of its rows, the blank ones too.
 pub struct Page {
     out: str = "",
     priv width: u64,
     priv color: bool,
-    priv indent: u64,
-    /// What the next row starts with: its indentation, or the markers of the list items it opens.
+    /// What rows start with: their indentation, with the bars of the quotes they are in.
+    priv margin: str,
+    /// What the next row starts with: the margin, or the markers of the list items it opens.
     priv lead: str,
     /// Whether `lead` has a marker, which has to be printed even if its item is empty.
     priv marked: bool = false,
     priv levels: Vec<Level> = [],
     /// Whether nothing has been added at this level yet.
     priv fresh: bool = true,
-    /// Whether a blank line comes before the next row.
-    priv gap: bool = false,
+    /// The margin of the blank line that comes before the next row, if one does.
+    priv gap: Option<str> = .None,
 }
 
 /// Something nested: a list item, a quote or code.
-@derive(Copy)
 priv struct Level {
-    /// The indentation to return to when it ends.
-    indent: u64,
+    /// The margin to return to when it ends.
+    margin: str,
     /// Whether its blocks have no blank lines between them.
     tight: bool,
 }
@@ -29,37 +30,76 @@ priv struct Level {
 /// The indentation of everything a message says.
 priv const INDENT: u64 = 2
 
-pub fn Page.new(width: u64, color: bool) -> Page { Page { width, color, indent: INDENT, lead: " ".repeat(INDENT) } }
+/// The bar beside a quote. Tool output has a thinner one, `│`.
+priv const BAR: str = "▎"
+
+pub fn Page.new(width: u64, color: bool) -> Page {
+    Page { width, color, margin: " ".repeat(INDENT), lead: " ".repeat(INDENT) }
+}
+
+priv fn Page.indent(p: Page) -> u64 { p.margin.str_width() }
 
 /// The columns left for text.
-pub fn Page.room(p: Page) -> u64 { if p.width > p.indent { p.width - p.indent } else { 1 } }
+pub fn Page.room(p: Page) -> u64 { if p.width > p.indent() { p.width - p.indent() } else { 1 } }
+
+/// The most indentation there can be: deep nesting stops at half the width, to leave room for text.
+priv fn Page.most(p: Page) -> u64 { INDENT + (if p.width > INDENT { (p.width - INDENT) / 2 } else { 0 }) }
 
 priv fn Page.is_tight(p: Page) -> bool { !p.levels.is_empty() && p.levels[p.levels.len() - 1].tight }
 
 /// Starts a block. The ones in a tight list have no blank lines between them.
 pub fn Page.block(mut p: Page) {
-    if !p.fresh && !p.is_tight() { p.gap = true }
+    if !p.fresh && !p.is_tight() { p.gap = .Some(p.margin.clone()) }
     p.fresh = false
 }
 
 /// Indents what follows, up to [[Page.leave]]. Its first row starts with `marker`, and the others
 /// are indented by as much.
 pub fn Page.enter(mut p: Page, marker: str, tight: bool) {
-    p.levels.push(Level { indent: p.indent, tight })
-    // Deep nesting stops at half the width, to leave room for text.
-    let most = INDENT + (if p.width > INDENT { (p.width - INDENT) / 2 } else { 0 })
+    p.levels.push(Level { margin: p.margin.clone(), tight })
     let width = marker.str_width()
-    p.indent = std.num.max(p.indent, std.num.min(p.indent + width, most))
-    if !p.marked { p.lead = " ".repeat(if p.indent > width { p.indent - width } else { 0 }) }
+    let indent = std.num.max(p.indent(), std.num.min(p.indent() + width, p.most()))
+    // With no room for more indentation, the marker takes the end of what there is.
+    let outer = first_columns(p.margin, if indent > width { indent - width } else { 0 })
+    p.margin = "$outer${" ".repeat(indent - outer.str_width())}"
+    if !p.marked { p.lead = outer }
     p.lead.push(marker)
     if !marker.trim().is_empty() { p.marked = true }
     p.fresh = true
 }
 
+/// Puts a bar beside what follows, up to [[Page.leave_quote]], if there is room for one.
+pub fn Page.enter_quote(mut p: Page) {
+    p.levels.push(Level { margin: p.margin.clone(), tight: false })
+    if p.indent() + 2 <= p.most() {
+        p.margin.push("$BAR ")
+        p.lead.push("$BAR ")
+    }
+    p.fresh = true
+}
+
+pub fn Page.leave_quote(mut p: Page) {
+    // An empty quote is a bar alone.
+    if p.fresh { p.row(Styled {}) }
+    p.leave()
+}
+
 pub fn Page.leave(mut p: Page) {
-    p.indent = (p.levels.pop() ?? Level { indent: INDENT, tight: false }).indent
-    if !p.marked { p.lead = " ".repeat(p.indent) }
+    p.margin = (p.levels.pop() ?? Level { margin: " ".repeat(INDENT), tight: false }).margin
+    if !p.marked { p.lead = p.margin.clone() }
     p.fresh = false
+}
+
+/// The start of a margin, in which every character takes up one column.
+priv fn first_columns(margin: str, count: u64) -> str {
+    let out = ""
+    let left = count
+    for c in margin.chars() {
+        if left == 0 { break }
+        out.push_char(c)
+        left -= 1
+    }
+    out
 }
 
 /// Prints the marker of a list item that turned out to be empty. The item stays open, for
@@ -70,24 +110,26 @@ pub fn Page.end_item(mut p: Page) { if p.marked { p.row(Styled {}) } }
 pub fn Page.next_item(mut p: Page) -> bool {
     let tight = p.is_tight()
     p.leave()
-    if !tight { p.gap = true }
+    if !tight { p.gap = .Some(p.margin.clone()) }
     tight
 }
 
 /// Adds one row as it is, however long.
 pub fn Page.row(mut p: Page, line: Styled) {
-    if p.gap && !p.out.is_empty() { p.out.push("\n") }
-    p.gap = false
-    if !line.text.trim().is_empty() {
-        p.out.push(p.lead)
+    if p.gap is .Some(margin) && !p.out.is_empty() { p.push_margin(margin.trim_end()); p.out.push("\n") }
+    p.gap = .None
+    if line.text.trim().is_empty() {
+        p.push_margin(p.lead.trim_end())
+    } else {
+        p.push_margin(p.lead)
         p.out.push(line.painted(p.color))
-    } else if p.marked {
-        p.out.push(p.lead.trim_end())
     }
     p.out.push("\n")
-    p.lead = " ".repeat(p.indent)
+    p.lead = p.margin.clone()
     p.marked = false
 }
+
+priv fn Page.push_margin(mut p: Page, margin: str) { p.out.push(margin.replace(BAR, paint(BAR, DIM, p.color))) }
 
 /// Adds text, wrapped.
 pub fn Page.text(mut p: Page, text: Styled) {
