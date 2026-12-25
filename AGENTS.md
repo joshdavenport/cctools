@@ -13,3 +13,17 @@ Use the `just` recipes instead of calling `blood` for these; `just` lists them a
 - Tools never import each other. Code that two tools need goes in a shared package; until then it stays in the tool that uses it.
 - Test each tool through its command line: arguments and files in; stdout, stderr and exit code out.
 - Each tool has its own README. The one at the root introduces them all.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues on `joshdavenport/cctools`, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the root, shared by every tool. See `docs/agents/domain.md`. Before writing on-screen text, read its Labels section.
