@@ -9,7 +9,7 @@ pub struct Conversation {
     group: bool,
     /// Where the last session has each reply from Claude, by the ID its lines share.
     priv replies: Map<str, u64> = Map.new<str, u64>(),
-    /// Where the last session has each tool call, by the ID it shares with its result.
+    /// Where the last session has each tool call with no result yet, by the ID it shares with its result.
     priv calls: Map<str, Place> = Map.new<str, Place>(),
 }
 
@@ -35,9 +35,9 @@ pub enum Author {
     /// Claude, writing to a subagent.
     Prompt,
     /// Claude Code, adding text of its own.
-    Harness,
+    Meta,
     System,
-    /// A tool, giving a result whose call isn't shown above it.
+    /// A tool, giving a result that isn't joined to a call.
     Tool,
     /// [[Author.Tool]], where the call failed.
     FailedTool,
@@ -61,11 +61,11 @@ pub struct Block {
     /// A call's input as `key: value` lines, or what any other block says, in Markdown. Empty only
     /// for a call with no input, and for a result.
     text: str = "",
-    /// What the tool gave back, in a result or in a call that has its result.
-    output: Option<Output> = .None,
+    /// What the tool gave back, in a result or in a call that has its result. Empty if that's nothing.
+    output: Option<str> = .None,
+    /// Whether the call failed, in a call or its result. Known even if results aren't shown.
+    failed: bool = false,
 }
-
-pub struct Output { text: str, failed: bool }
 
 /// A line that isn't a JSON record. Counts from 1.
 @derive(Copy)
@@ -89,7 +89,7 @@ pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
             if at > end && line[0] == '{' && (line.len() == 1 || line[1] == '"') { break }
             fail NotJsonl { line: number }
         }
-        // A record of a shape we don't know has nothing to show.
+        // Whatever follows something of a shape we don't know is left out, up to the end of its record.
         let record = try { transcript.Record.read(line)? } catch { std.json.Bad { .. } => continue }
         try { c.add_record(record)? } catch { std.json.Bad { .. } => continue }
     }
@@ -114,22 +114,27 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
             .Image(i) => i.kind,
             .FoundTool(_) => continue,
         }
-        if c.show.of(kind) == .Off { continue }
+        let is_off = c.show.of(kind) == .Off
+        // A result that's off can still say that its call failed.
+        if is_off && (kind != .ToolResult || c.calls.is_empty()) { continue }
         let .Some(block) = read_block(item, kind)? else { continue }
         let call_id = if item is .Block(b) { b.call_id()? } else { "" }
         if kind == .ToolResult {
             if c.find_call(record, call_id) is .Some(at) {
-                c.sessions[c.sessions.len() - 1].messages[at.message].blocks[at.block].output = move block.output
+                let last = c.sessions.len() - 1
+                c.sessions[last].messages[at.message].blocks[at.block].failed = block.failed
+                if !is_off { c.sessions[last].messages[at.message].blocks[at.block].output = move block.output }
                 c.calls.remove(call_id)
                 continue
             }
         }
+        if is_off { continue }
         let author: Author = match kind {
             .User => if record.in_subagent()? { .Prompt } else { .Person },
             .Assistant | .Thinking | .ToolUse => .Claude,
-            .ToolResult => if block.output is .Some(o) && o.failed { .FailedTool } else { .Tool },
+            .ToolResult => if block.failed { .FailedTool } else { .Tool },
             .System => .System,
-            .Meta => .Harness,
+            .Meta => .Meta,
         }
         let at = c.message_for(record, content, author, open)
         open = .Some(at)
@@ -155,7 +160,7 @@ priv fn read_block(item: transcript.Item, kind: transcript.Kind) -> Option<Block
     if kind == .ToolResult {
         let parts = b.output()?
         while parts.next_item()? is .Some(part) { push_item(part, mut raw)? }
-        return .Some(Block { kind, output: .Some(Output { text: clean(raw.view_of()), failed: b.failed()? }) })
+        return .Some(Block { kind, output: .Some(clean(raw.view_of())), failed: b.failed()? })
     }
     b.push_text(mut raw)?
     let text = clean(raw.view_of())
@@ -190,26 +195,30 @@ priv fn Conversation.forget(mut c: Conversation) {
 
 /// The call that a result in `record` answers.
 priv fn Conversation.find_call(c: Conversation, record: transcript.Record, call_id: str) -> Option<Place> {
-    if !c.continues(clean_line(record.session() ?? ""), clean_line(record.subagent() ?? "")) { return .None }
+    if !c.continues(record) { return .None }
     c.calls.get_cloned(call_id)
 }
 
-/// Whether a message belongs with the last session's. One that names no session does.
-priv fn Conversation.continues(c: Conversation, session: str, subagent: str) -> bool {
+/// Whether a record belongs with the last session's. One that names no session does.
+priv fn Conversation.continues(c: Conversation, record: transcript.Record) -> bool {
     if c.sessions.is_empty() { return false }
     let last = c.sessions[c.sessions.len() - 1]
-    session.is_empty() || (session == last.id && subagent == last.subagent)
+    let session = clean_line(record.session() ?? "")
+    session.is_empty() || (session == last.id && clean_line(record.subagent() ?? "") == last.subagent)
 }
 
 /// Which of the last session's messages a block in `record` goes into: the `open` one if it has the
 /// same author, or the reply it's part of, or a new one.
 priv fn Conversation.message_for(mut c: Conversation, record: transcript.Record, content: transcript.Content, author: Author, open: Option<u64>) -> u64 {
     if open is .Some(i) && c.sessions[c.sessions.len() - 1].messages[i].author == author { return i }
-    let session = clean_line(record.session() ?? "")
-    let subagent = clean_line(record.subagent() ?? "")
     let ts = clean_line(record.ts)
-    if !c.continues(session, subagent) {
-        c.sessions.push(Session { id: session, subagent, directory: clean_line(record.directory() ?? ""), ts: ts.clone() })
+    if !c.continues(record) {
+        c.sessions.push(Session {
+            id: clean_line(record.session() ?? ""),
+            subagent: clean_line(record.subagent() ?? ""),
+            directory: clean_line(record.directory() ?? ""),
+            ts: ts.clone(),
+        })
         c.forget()
     }
     let last = c.sessions.len() - 1

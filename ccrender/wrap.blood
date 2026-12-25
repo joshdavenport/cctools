@@ -73,21 +73,19 @@ priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u6
     rows.push(Row { start: from, end: from + text[from..end].trim_end().len() })
 }
 
-/// `text` on one line of up to `width` columns, ending in `…` if that isn't all of it.
-pub fn one_line(text: str, width: u64) -> str {
-    let line = std.text.join(std.text.split_whitespace(text), " ")
-    // Where the text ends if it has to make room for the `…`.
+/// Where to cut `line` to fit in `width` columns, with one left for a `…`; its end if it all fits.
+pub fn fitting(line: str, width: u64) -> u64 {
     let cut = 0
     let used = 0
     let at = 0
     while at < line.len() {
         let c = line.cluster_at(at)
         used += c.width
-        if used > width { return "${line[..cut]}…" }
-        if used < width { cut = c.end }
+        if used > width { return cut }
         at = c.end
+        if used < width { cut = at }
     }
-    line
+    line.len()
 }
 
 /// The columns the widest row takes up.

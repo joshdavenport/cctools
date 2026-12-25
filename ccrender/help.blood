@@ -12,21 +12,22 @@ Each message has a name line, and each session a title bar:
   Claude  TIME  MESSAGE-ID  MODEL  CONTEXT-SIZE
 
 ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context size is how
-much Claude read to write the reply. Messages are from You or Claude, or in a subagent's
-transcript, a Prompt that Claude wrote to it. A subagent's title bar ends with its own ID.
-Tool output has a │ beside it, and goes under the call it answers.
+much Claude read to write the reply. A message is from You or Claude; in a subagent's transcript
+it can be a Prompt that Claude wrote to it, and the title bar ends with the subagent's own ID.
+The rest are named System prompt, Added by Claude Code, and Tool result, for a result shown
+without its call. A result otherwise goes under its call, with a │ beside it.
 
 Options:
-  --show LIST      How much of each type to show (comma list), as TYPE=full, TYPE=short for one
-                     line each, or TYPE=off. TYPE alone means full, and types not named stay
-                     as they were. Types:
-                     user, assistant, thinking, tool-use, tool-result, system, meta
-                     tools (tool-use,tool-result), all
-  --max-lines N    Lines to print of each tool call's input, and of its output. Default: 20.
-                     Nothing else is ever cut
-  --no-limit       Print all of them
-  --no-group       Print each JSONL line by itself, without joining the lines of a reply or
-                     putting results under their calls
+  --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
+                     TYPE=short for one line, TYPE=off for none. Types not named keep their
+                     defaults. Types:
+                     user, assistant, thinking, tool-use, tool-result, system,
+                     meta (text that Claude Code added), tools (tool-use,tool-result), all
+  --max-lines N    Lines to print of each tool call's input, and of its output, counted after
+                     wrapping. Default: 20. Other types are only cut by TYPE=short
+  --no-limit       Print all of a tool's input and output
+  --no-group       Print each transcript record by itself, without joining the parts of a reply
+                     or putting results under their calls
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;
                      or none. Default: all of them
   --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100

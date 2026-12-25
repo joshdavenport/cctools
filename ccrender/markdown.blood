@@ -4,7 +4,7 @@ namespace ccrender
 /// is handed back.
 pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
     let before = page.out.len()
-    let d = Drawing { page: move page, source: text.clone(), plain: base }
+    let d = Drawing { page: move page, source: text.clone(), unquoted: base }
     md.parse_events(text, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
             d.keep_definitions(batch.sources[i])
@@ -17,7 +17,7 @@ pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
     // Some Markdown shows nothing, such as a lone `#`.
     if d.page.out.len() == before {
         d.page.block()
-        d.page.text(styled(untabbed(text), base))
+        d.page.text(Styled.of(untabbed(text), base))
     }
     move d.page
 }
@@ -29,20 +29,14 @@ priv struct Drawing {
     seen: u64 = 0,
     quotes: u64 = 0,
     /// The style of text outside quotes.
-    plain: Style,
-}
-
-priv fn styled(text: str, style: Style) -> Styled {
-    let s = Styled {}
-    s.push(text, style)
-    s
+    unquoted: Style,
 }
 
 /// Lines with their tabs expanded.
 pub fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
 
 /// The style of text with no formatting of its own.
-priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.plain.dim || d.quotes > 0, ..d.plain } }
+priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.unquoted.dim || d.quotes > 0, ..d.unquoted } }
 
 priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.Inlines) {
     match batch.events[i] {
@@ -61,14 +55,12 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
         }
         .Rule => {
             d.page.block()
-            let line = Styled {}
-            line.push("─".repeat(d.page.room()), DIM)
-            d.page.row(line)
+            d.page.row(Styled.of("─".repeat(d.page.room()), DIM))
         }
         // HTML is drawn as text.
         .Raw { text } => {
             d.page.block()
-            d.page.text(styled(untabbed(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end()), d.base()))
+            d.page.text(Styled.of(untabbed(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end()), d.base()))
         }
         .Code { info, text } => {
             d.page.block()
@@ -122,7 +114,7 @@ priv fn Drawing.keep_definitions(mut d: Drawing, next: md.Span) {
         if start == line.len() { continue }
         if !found { d.page.block() }
         found = true
-        d.page.text(styled(expand_tabs(line[start..].clone()), d.base()))
+        d.page.text(Styled.of(expand_tabs(line[start..].clone()), d.base()))
     }
 }
 

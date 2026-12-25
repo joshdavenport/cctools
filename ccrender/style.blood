@@ -45,6 +45,12 @@ pub struct Styled { text: str = "", priv runs: Vec<Run> = [] }
 @derive(Copy)
 priv struct Run { end: u64, style: Style }
 
+pub fn Styled.of(text: str, style: Style) -> Styled {
+    let s = Styled {}
+    s.push(text, style)
+    s
+}
+
 pub fn Styled.push(mut s: Styled, text: str, style: Style) {
     if text.is_empty() { return }
     s.text.push(text)

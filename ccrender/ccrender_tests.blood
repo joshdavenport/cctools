@@ -427,6 +427,7 @@ Claude
         assert shown(["--show=tool-use=short"], calls)? == "Claude\n  Glob\n  │ 1\n  │ 2\n\n  Glob\n"
         assert shown(["--show=tool-result=short"], calls)? == "Claude\n  Glob\n  │ 1 2\n\n  Glob\n"
         assert shown(["--show=tools=short", "--max-lines=0"], calls)? == "Claude\n  Glob\n  │ 1 2\n  Glob\n"
+        assert shown(["--show=tools=short", "--width=12"], call("msg_1", "a-1", "toolu_a", "mcp__docs__search", r#"{"q":"x"}"#))? == "Claude\n  mcp__docs…\n"
         // Wide characters are measured in columns.
         assert output_rows(["--show=tools=short", "--width=11"], r#""\u4f60\u597d\u4e16\u754c""#)? == "│ 你好世…\n"
     }
@@ -450,6 +451,8 @@ Tool result
   │ ok
 "#
         assert shown(["--show=tools=short"], text)?.starts_with("Claude\n  Bash failed  command: ls\n  │ Exit code 1\n\nFailed tool result\n  │ no such file\n")
+        // A call says so even when its result isn't shown.
+        assert shown(["--show=all=off,tool-use"], text)? == "Claude\n  Bash failed\n    command: ls\n"
         let colored = shown(["--color=always"], text)?
         assert colored.contains("\n  \x1b[1;31mBash failed\x1b[0m\n    command: ls\n  \x1b[31m│\x1b[0m Exit code 1\n")
         assert colored.contains("\n\x1b[1;31mFailed tool result\x1b[0m\n  \x1b[31m│\x1b[0m no such file\n")
@@ -552,7 +555,7 @@ test "mistakes in the options are worded as ccgrep words them" {
         assert ran(["--fields", "id,cost"])?.err == "ccrender: unknown field 'cost': use time, id, model and context, or none\n"
         assert ran(["--show", "tool"])?.err == "ccrender: unknown type 'tool': use user, assistant, thinking, tool-use, tool-result, system, meta, tools or all\n"
         assert ran(["--show", "user,"])?.err == "ccrender: unknown type '': use user, assistant, thinking, tool-use, tool-result, system, meta, tools or all\n"
-        assert ran(["--show", "tools=brief"])?.err == "ccrender: unknown detail 'brief' for tools: use full, short or off\n"
+        assert ran(["--show", "tools=brief"])?.err == "ccrender: unknown setting 'brief' for tools: use full, short or off\n"
         assert ran(["--show", "tools=brief"])?.code == 2
         std.sys.write_text("-s.jsonl", exchange())?
         assert ran(["--width", "60", "--", "-s.jsonl"])?.out == EXCHANGE

@@ -49,7 +49,7 @@ priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clo
         .Person => ("You", PERSON),
         .Claude => ("Claude", CLAUDE),
         .Prompt => ("Prompt", PERSON),
-        .Harness => ("Added by Claude Code", OTHER),
+        .Meta => ("Added by Claude Code", OTHER),
         .System => ("System prompt", OTHER),
         .Tool => ("Tool result", OTHER),
         .FailedTool => ("Failed tool result", FAILED),
@@ -98,13 +98,10 @@ priv fn blocks_of(m: Message, layout: Layout) -> str {
                 if short { page.one_row(Styled {}, b.text, PLAIN) } else { page = write_markdown(move page, b.text, PLAIN) }
             }
             .Thinking => {
-                let label = Styled {}
-                label.push("Thinking", DIM)
                 if short {
-                    label.push("  ", DIM)
-                    page.one_row(move label, b.text, DIM)
+                    page.one_row(Styled.of("Thinking  ", DIM), b.text, DIM)
                 } else {
-                    page.row(label)
+                    page.text(Styled.of("Thinking", DIM))
                     page.enter("  ", false)
                     page = write_markdown(move page, b.text, DIM)
                     page.leave()

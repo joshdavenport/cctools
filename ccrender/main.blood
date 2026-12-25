@@ -20,7 +20,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         return 0
     }
     // What was piped in was chosen already.
-    let show = if o.files.is_empty() { Show.everything() } else { Show.chat() }
+    let show = if o.files.is_empty() { Show.all() } else { Show.chat() }
     show.change(o.show)
     let c = Conversation { show: show.clone(), group: o.group }
     let unreadable = false

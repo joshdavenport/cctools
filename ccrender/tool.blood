@@ -7,33 +7,27 @@ priv const OUTPUT_BAR: str = "│"
 
 /// Adds a tool call with the result it has, or a result alone.
 pub fn write_tool(mut page: Page, b: Block, layout: Layout) {
-    let failed = if b.output is .Some(output) { output.failed } else { false }
-    if b.kind == .ToolUse {
-        let name = Styled {}
-        name.push(if failed { "${b.tool} failed" } else { b.tool.clone() }, if failed { FAILED } else { TOOL })
-        write_input(mut page, move name, b.text, layout)
-    }
-    if b.output is .Some(output) { write_output(mut page, output, layout) }
+    if b.kind == .ToolUse { write_call(mut page, b, layout) }
+    if b.output is .Some(output) { write_output(mut page, output, b.failed, layout) }
 }
 
-priv fn write_input(mut page: Page, move name: Styled, input: str, layout: Layout) {
-    if input.is_empty() {
-        page.row(name)
-    } else if layout.show.is_short(.ToolUse) {
-        name.push("  ", PLAIN)
-        page.one_row(move name, input, PLAIN)
-    } else {
-        page.row(name)
-        page.enter("  ", true)
-        for line in limited(input, page.room(), layout.limit) { page.row(line) }
-        page.leave()
+priv fn write_call(mut page: Page, b: Block, layout: Layout) {
+    let name = if b.failed { Styled.of("${b.tool} failed", FAILED) } else { Styled.of(b.tool, TOOL) }
+    if layout.show.is_short(.ToolUse) {
+        if !b.text.is_empty() { name.push("  ", PLAIN) }
+        page.one_row(move name, b.text, PLAIN)
+        return
     }
+    page.text(name)
+    if b.text.is_empty() { return }
+    page.enter("  ", true)
+    for line in limited(b.text, page.room(), layout.limit) { page.row(line) }
+    page.leave()
 }
 
-priv fn write_output(mut page: Page, output: Output, layout: Layout) {
-    let text = if output.text.is_empty() { "(no output)" } else { output.text.clone() }
-    let bar = Styled {}
-    bar.push(OUTPUT_BAR, if output.failed { Style { hue: .Red } } else { DIM })
+priv fn write_output(mut page: Page, output: str, failed: bool, layout: Layout) {
+    let text = if output.is_empty() { "(no output)" } else { output.clone() }
+    let bar = Styled.of(OUTPUT_BAR, if failed { Style { hue: .Red } } else { DIM })
     if layout.show.is_short(.ToolResult) {
         bar.push(" ", PLAIN)
         page.one_row(move bar, text, PLAIN)
@@ -54,17 +48,8 @@ priv fn limited(text: str, width: u64, limit: Option<u64>) -> Vec<Styled> {
     let whole = untabbed(text)
     let rows = wrap_all(whole, width)
     let kept = std.num.min(limit ?? rows.len(), rows.len())
-    let out: Vec<Styled> = []
-    for r in rows.view_of()[..kept] {
-        let row = Styled {}
-        row.push(whole[r.start..r.end].clone(), PLAIN)
-        out.push(move row)
-    }
-    if kept < rows.len() {
-        let hidden = rows.len() - kept
-        let note = Styled {}
-        note.push("… $hidden more ${if hidden == 1 { "line" } else { "lines" }}", DIM)
-        out.push(move note)
-    }
+    let out = [Styled.of(whole[r.start..r.end].clone(), PLAIN) for r in rows.view_of()[..kept]]
+    let hidden = rows.len() - kept
+    if hidden > 0 { out.push(Styled.of("… $hidden more ${if hidden == 1 { "line" } else { "lines" }}", DIM)) }
     out
 }

@@ -1,6 +1,6 @@
 namespace ccrender
 
-/// Rows of text, indented by the lists and quotes they are in, with blank lines between blocks.
+/// Rows of text, indented by what they are in, such as lists and quotes, with blank lines between blocks.
 /// A quote has a bar beside each of its rows, the blank ones too.
 pub struct Page {
     out: str = "",
@@ -19,7 +19,7 @@ pub struct Page {
     priv gap: Option<str> = .None,
 }
 
-/// Something nested: a list item, a quote or code.
+/// Something nested, such as a list item, a quote or code.
 priv struct Level {
     /// The margin to return to when it ends.
     margin: str,
@@ -114,11 +114,14 @@ pub fn Page.next_item(mut p: Page) -> bool {
     tight
 }
 
-/// Adds one row of `text` after `start`, with as much of it as fits.
+/// Adds `text` after `start` in one row, ending in `…` if it doesn't all fit.
 pub fn Page.one_row(mut p: Page, move start: Styled, text: str, style: Style) {
-    let used = start.text.str_width()
-    start.push(one_line(text, if p.room() > used { p.room() - used } else { 1 }), style)
-    p.row(start)
+    start.push(std.text.join(std.text.split_whitespace(text), " "), style)
+    let end = fitting(start.text, p.room())
+    let row = Styled {}
+    row.push_part(start, 0, end)
+    if end < start.text.len() { row.push("…", style) }
+    p.row(row)
 }
 
 /// Adds one row as it is, however long.
@@ -145,11 +148,4 @@ pub fn Page.text(mut p: Page, text: Styled) {
         row.push_part(text, r.start, r.end)
         p.row(row)
     }
-}
-
-/// Adds a short text in one style.
-pub fn Page.label(mut p: Page, text: str, style: Style) {
-    let label = Styled {}
-    label.push(text, style)
-    p.text(label)
 }
