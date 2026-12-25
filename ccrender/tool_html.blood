@@ -39,8 +39,7 @@ pub fn write_back_html(mut out: str, steps: [Step], layout: Layout) {
 /// Adds the whole of a part.
 priv fn write_part_html(mut out: str, part: Part, layout: Layout) {
     match part {
-        .Text(text) => write_collapsible(mut out, text, plain_html(text), layout),
-        .Command(_) => {
+        .Text(_) | .Command(_) => {
             let text = part.words()
             write_collapsible(mut out, text, plain_html(text), layout)
         }
@@ -55,13 +54,13 @@ priv fn write_part_html(mut out: str, part: Part, layout: Layout) {
             write_label(mut out, wording)
             if !names.is_empty() { write_collapsible(mut out, names, plain_html(names), layout) }
         }
-        .Image(picture) => write_picture(mut out, picture),
+        .Image(image) => write_image(mut out, image),
         .Code { language, text, first_line } => write_collapsible(mut out, text, numbered_html(text, language, first_line), layout),
     }
 }
 
-/// How much of a line fits on the page, more or less.
-priv const LINE_SIZE: u64 = 100
+/// More than lines of code have on average, unless something wrote them without line breaks.
+priv const LONG_LINE: u64 = 250
 
 /// Adds `html`, which shows `text`. If that has more lines than the limit, the reader has to open it.
 /// Without a limit it starts open, and what would have been too long can still be closed.
@@ -71,7 +70,7 @@ priv fn write_collapsible(mut out: str, text: str, html: str, layout: Layout) {
     let length = count_of(lines.len(), "line")
     if lines.len() <= limit {
         // A few lines can still fill the screen, as minified JSON does.
-        if text.len() / LINE_SIZE <= limit {
+        if text.len() / LONG_LINE <= limit {
             out.push(html)
             return
         }

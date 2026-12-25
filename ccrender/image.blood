@@ -1,7 +1,7 @@
 namespace ccrender
 
-/// An image to show in place.
-pub struct Picture {
+/// An image that a page can hold.
+pub struct EmbeddedImage {
     /// The image as a `data:` address. Nothing in it needs escaping in HTML.
     address: str,
     /// What stands for the image where it can't be shown.
@@ -14,13 +14,13 @@ priv fn can_show(media_type: str) -> bool {
 }
 
 /// The image, if it's of a type and form that a page can show.
-pub fn read_picture(image: transcript.Image) -> Option<Picture> {
+pub fn embed(image: transcript.Image) -> Option<EmbeddedImage> {
     let media_type = image.media_type() ?? ""
     let data = image.base64() ?? ""
     if data.is_empty() || !can_show(media_type) { return .None }
     // Decoding fails if there's anything but base64 in it.
     try { let _ = std.enc.base64_decode_vec(data, .Standard)? } catch { std.Malformed { .. } => return .None }
-    .Some(Picture { address: "data:$media_type;base64,$data", placeholder: placeholder(image) })
+    .Some(EmbeddedImage { address: "data:$media_type;base64,$data", placeholder: placeholder(image) })
 }
 
 /// What stands for an image, such as `[image: PNG, 340KB]`.

@@ -335,12 +335,12 @@ $ cat &lt;&lt;X
 
 test "a few very long lines collapse in HTML too, and say how big they are" {
     provide { TestHost } {
-        // As much as 20 lines of 100 characters.
-        assert !shown_html([], result("a-1", "toolu_a", "\"${"x".repeat(2000)}\""))?.contains("<details")
-        let minified = result("a-1", "toolu_a", "\"${"x".repeat(4100)}\"")
-        assert shown_html([], minified)?.contains("<details>\n<summary>1 line, 4KB <code>${"x".repeat(99)}…</code></summary>\n<pre>\nxxx")
-        assert !shown_html(["--max-lines=41"], minified)?.contains("<details")
-        assert shown_html(["--no-limit"], minified)?.contains("<details open>\n<summary>1 line, 4KB ")
+        let wide = "x".repeat(200)
+        assert !shown_html([], result("a-1", "toolu_a", "\"${std.text.join([wide.clone() for _ in 0..20], "\\n")}\""))?.contains("<details")
+        let minified = result("a-1", "toolu_a", "\"${"x".repeat(6000)}\"")
+        assert shown_html([], minified)?.contains("<details>\n<summary>1 line, 6KB <code>${"x".repeat(99)}…</code></summary>\n<pre>\nxxx")
+        assert !shown_html(["--max-lines=30"], minified)?.contains("<details")
+        assert shown_html(["--no-limit"], minified)?.contains("<details open>\n<summary>1 line, 6KB ")
     }
 }
 
@@ -477,6 +477,10 @@ test "images from messages and tools are part of the page, in their places" {
         for media_type in ["image/jpeg", "image/gif", "image/webp"] {
             assert shown_html(["--max-lines=0"], result("a-1", "toolu_a", "[${image_of(media_type, "\"$PIXEL\"")}]"))?.contains("<div data-type=\"tool-result\">\n<p><img src=\"data:$media_type;base64,$PIXEL\" ")
         }
+        // A layout made from a result's details would leave them out.
+        let ask = call("msg_1", "a-1", "toolu_a", "AskUserQuestion", r#"{"questions":[{"question":"Which?"}]}"#)
+        let answered = detailed("a-2", "toolu_a", "[{\"type\":\"text\",\"text\":\"This one\"},$pixel]", r#"{"answers":{"Which?":"This one"}}"#)
+        assert shown_html([], "$ask$answered")?.contains("<div data-type=\"tool-result\">\n<pre>\nThis one</pre>\n$img</div>\n")
         // One line has no room for them.
         assert shown_html(["--show=user=short"], showing(pixel))?.contains("<p class=\"short\">[image: PNG, 72B]</p>\n")
         assert shown_html(["--show=tool-result=short"], "$read$done")?.contains("<p class=\"short\">one two [image: PNG, 72B] three</p>\n")

@@ -833,6 +833,9 @@ test "images are a placeholder with their format and size" {
         assert output_rows([], "[${image("image/webp", 30)}]")? == "│ [image: WEBP, 30B]\n"
         assert output_rows([], r#"[{"type":"image","source":{"type":"url","url":"https://x.dev/a.png"}}]"#)? == "│ [image]\n"
         assert output_rows([], r#"[{"type":"image","source":{"media_type":"image/\u001b]0;x\u0007gif\n"}}]"#)? == "│ [image: GIF]\n"
+        // A layout made from the result's details would leave it out.
+        let ask = call("msg_1", "a-1", "toolu_a", "AskUserQuestion", r#"{"questions":[{"question":"Which?"}]}"#)
+        assert shown([], "$ask${detailed("a-2", "toolu_a", "[${image("image/png", 30)}]", r#"{"answers":{"Which?":"This"}}"#)}")? == "Claude\n  AskUserQuestion\n    Which?\n  │ [image: PNG, 30B]\n"
     }
 }
 

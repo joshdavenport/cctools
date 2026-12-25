@@ -6,7 +6,8 @@ pub struct Options {
     files: Vec<str> = [],
     /// Changes to what is shown by default.
     show: Show = Show {},
-    /// How many lines of a tool's input or output to print, counted after any wrapping.
+    /// How many lines of a tool's input or output to print, counted after any wrapping. An HTML page
+    /// has them all, and collapses what's longer.
     limit: Option<u64> = .Some(DEFAULT_LIMIT),
     group: bool = true,
     fields: Fields = Fields {},

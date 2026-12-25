@@ -155,7 +155,7 @@ th { background: var(--cc-surface); }
 details { margin: var(--cc-space) 0; }
 summary { overflow: hidden; color: var(--cc-dim); font-size: 0.85em; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 summary code { margin-left: 0.5em; font-size: 1em; }
-/* Open, it says all of that itself. */
+/* Once open, the content shows its own first line. */
 [open] > summary code { display: none; }
 [data-type="tool-use"] > [data-type="tool-result"] { margin-left: calc(1.25 * var(--cc-space)); }
 .keyword { color: var(--cc-keyword); }

@@ -49,8 +49,8 @@ priv fn write_block(mut out: str, b: Block, layout: Layout) {
             start_block(mut out, b.kind)
             if short {
                 write_short(mut out, "", b.text, layout)
-            } else if b.picture is .Some(picture) {
-                write_picture(mut out, picture)
+            } else if b.image is .Some(image) {
+                write_image(mut out, image)
             } else {
                 write_markdown_html(mut out, b.text)
             }
@@ -77,7 +77,7 @@ pub fn start_block(mut out: str, kind: transcript.Kind) { out.push("<div data-ty
 /// Adds a small line about what follows, or in its place.
 pub fn write_label(mut out: str, text: str) { out.push("<p class=\"label\">${escape(text)}</p>\n") }
 
-pub fn write_picture(mut out: str, picture: Picture) { out.push("<p><img src=\"${picture.address}\" alt=\"${escape(picture.placeholder)}\"></p>\n") }
+pub fn write_image(mut out: str, image: EmbeddedImage) { out.push("<p><img src=\"${image.address}\" alt=\"${escape(image.placeholder)}\"></p>\n") }
 
 /// Adds one line of `text` after `start`, which is HTML.
 pub fn write_short(mut out: str, start: str, text: str, layout: Layout) { out.push("<p class=\"short\">$start${escape(one_line(text, layout.width))}</p>\n") }
