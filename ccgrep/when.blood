@@ -2,11 +2,6 @@ namespace ccgrep
 
 priv const SECOND: i64 = 1000000000
 
-/// A transcript timestamp in local time, to the minute.
-priv fn local_time(ts: str) -> str needs { std.sys.Clock } {
-    try { std.time.format_civil(std.time.local(std.time.parse_rfc3339(ts)?)?, "%F %H:%M") } catch { std.Malformed { .. } | std.sys.IoError { .. } => ts.clone() }
-}
-
 /// Which end of a range a time names. "2026-12-25" starts at midnight as a start, and runs to
 /// the last moment of the day as an end; "14:02" likewise covers its whole minute.
 @derive(Copy, Eq)

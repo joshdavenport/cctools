@@ -1,24 +1,11 @@
 namespace ccgrep
 
-/// What wrote a piece of transcript text. One record can hold several kinds of block.
 @derive(Copy, Eq)
-pub enum Kind { User, Assistant, Thinking, ToolUse, ToolResult, System, Meta }
+pub struct KindSet { bits: u64 = 0 }
 
-priv const KINDS: [Kind; 7] = [.User, .Assistant, .Thinking, .ToolUse, .ToolResult, .System, .Meta]
+priv const ALL_BITS: u64 = 127
 
-pub fn Kind.name(k: Kind) -> str {
-    match k {
-        .User => "user",
-        .Assistant => "assistant",
-        .Thinking => "thinking",
-        .ToolUse => "tool-use",
-        .ToolResult => "tool-result",
-        .System => "system",
-        .Meta => "meta",
-    }
-}
-
-priv fn Kind.bit(k: Kind) -> u64 {
+priv fn bit_of(k: transcript.Kind) -> u64 {
     match k {
         .User => 1,
         .Assistant => 2,
@@ -30,13 +17,8 @@ priv fn Kind.bit(k: Kind) -> u64 {
     }
 }
 
-priv const ALL_BITS: u64 = 127
-
-@derive(Copy, Eq)
-pub struct KindSet { bits: u64 = 0 }
-
-pub fn KindSet.contains(s: KindSet, k: Kind) -> bool { s.bits & k.bit() != 0 }
-pub fn KindSet.with(s: KindSet, k: Kind) -> KindSet { KindSet { bits: s.bits | k.bit() } }
+pub fn KindSet.contains(s: KindSet, k: transcript.Kind) -> bool { s.bits & bit_of(k) != 0 }
+pub fn KindSet.with(s: KindSet, k: transcript.Kind) -> KindSet { KindSet { bits: s.bits | bit_of(k) } }
 pub fn KindSet.is_empty(s: KindSet) -> bool { s.bits == 0 }
 pub fn KindSet.union(a: KindSet, b: KindSet) -> KindSet { KindSet { bits: a.bits | b.bits } }
 pub fn KindSet.minus(a: KindSet, b: KindSet) -> KindSet { KindSet { bits: a.bits & (ALL_BITS ^ b.bits) } }
@@ -44,63 +26,35 @@ pub fn KindSet.chat() -> KindSet { KindSet {}.with(.User).with(.Assistant) }
 pub fn KindSet.all() -> KindSet { KindSet { bits: ALL_BITS } }
 
 /// Which messages exist as far as a search is concerned. Matching and context both obey it.
-/// Bounds are inclusive and in the transcript's own form, `2026-12-20T14:02:00.000Z`, which
-/// sorts as text; empty means unbounded.
+/// Bounds are inclusive and in the form of [[transcript.Record]]'s `ts`; empty means unbounded.
 pub struct Selection { kinds: KindSet, since: str = "", until: str = "" }
 
 priv fn Selection.covers(s: Selection, ts: [u8]) -> bool {
     (s.since.is_empty() || !(std.bytes.cmp(ts, s.since) is .Less)) && (s.until.is_empty() || !(std.bytes.cmp(ts, s.until) is .Greater))
 }
 
-pub struct Message { kind: Kind, ts: str, id: str }
+/// A record as one piece of text. `kind` is that of the first block taken.
+pub struct Message { kind: transcript.Kind, ts: str, id: str }
 
 /// Reads one JSONL record, leaving its selected text in `text`. `None` when the record is
 /// outside `sel`, holds no text, or isn't valid JSON (a line still being written).
 pub fn read_message(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Option<Message> {
     text.clear()
-    try { read_record(line, sel, mut text)? } catch { std.json.Bad { .. } => .None }
+    try { flatten(line, sel, mut text)? } catch { std.json.Bad { .. } => .None }
 }
 
-priv fn read_record(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Option<Message> fails { std.json.Bad } {
-    let kind = ""
-    let ts = ""
-    let id = ""
-    let flagged = false
-    let doc = std.json.Cursor.new(line)
-    let fields = doc
-    while fields.next_field()? is .Some(f) {
-        if std.json.key_eq(f.key_raw, "type") {
-            kind = f.value.as_str()?
-        } else if std.json.key_eq(f.key_raw, "timestamp") {
-            ts = f.value.as_str()?
-        } else if std.json.key_eq(f.key_raw, "uuid") {
-            id = f.value.as_str()?
-        } else if std.json.key_eq(f.key_raw, "isMeta") || std.json.key_eq(f.key_raw, "isCompactSummary") {
-            flagged = flagged || f.value.as_bool()?
-        }
+priv fn flatten(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Option<Message> fails { std.json.Bad } {
+    let record = transcript.Record.read(line)?
+    if !sel.covers(record.ts) { return .None }
+    let first: Option<transcript.Kind> = .None
+    let content = record.content()?
+    while content.next_block()? is .Some(block) {
+        if !sel.kinds.contains(block.kind) { continue }
+        block.push_text(mut text)?
+        if first.is_none() && !text.is_empty() { first = .Some(block.kind) }
     }
-    if !sel.covers(ts) { return .None }
-    let out = Extract { kinds: sel.kinds }
-    if kind == "assistant" {
-        read_content(doc.field("message")?.field("content")?, .Assistant, mut out, mut text)?
-    } else if kind == "user" {
-        let content = doc.field("message")?.field("content")?
-        let injected = flagged || (if doc.opt_field("origin")? is .Some(o) { !is_human(o)? } else { starts_injected(content.raw()?) })
-        read_content(content, if injected { .Meta } else { .User }, mut out, mut text)?
-    } else if kind == "attachment" {
-        let b = doc.field("attachment")?
-        let what = b.str_or("type", "")?
-        if what == "queued_command" {
-            // Sent while Claude was working. Only an explicit human origin means a person typed it.
-            let human = if b.opt_field("origin")? is .Some(o) { is_human(o)? } else { false }
-            read_content(b.field("prompt")?, if human { .User } else { .Meta }, mut out, mut text)?
-        } else if what == "prompt_snapshot" {
-            read_content(b.field("systemPrompt")?, .System, mut out, mut text)?
-        }
-    }
-    if text.is_empty() { return .None }
-    let .Some(first) = out.first else { return .None }
-    .Some(Message { kind: first, ts, id })
+    let .Some(kind) = first else { return .None }
+    .Some(Message { kind, ts: record.ts.clone(), id: record.id.clone() })
 }
 
 /// What ties a record to others: the reply it is one line of, and the tool calls it makes and answers.
@@ -108,132 +62,18 @@ pub struct Links { reply: str = "", calls: Vec<str> = [], answers: Vec<str> = []
 
 /// A record's links; none if it has no message or isn't valid JSON.
 pub fn read_links(line: [u8]) -> Links {
-    try { links_of(std.json.Cursor.new(line))? } catch { std.json.Bad { .. } => Links {} }
+    // Quotes inside JSON text are escaped, so this passes over no record that has the key.
+    if std.bytes.find(line, 0, line.len(), "\"message\"") == line.len() { return Links {} }
+    try { links_of(line)? } catch { std.json.Bad { .. } => Links {} }
 }
 
-priv fn links_of(doc: std.json.Cursor) -> Links fails { std.json.Bad } {
-    let out = Links {}
-    let kind = ""
-    let fields = doc
-    // Reads to the end of the record, so one still being written fails.
-    while fields.next_field()? is .Some(f) {
-        if std.json.key_eq(f.key_raw, "type") { kind = f.value.as_str()? }
-    }
-    if kind != "assistant" && kind != "user" { return out }
-    let message = doc.field("message")?
-    if kind == "assistant" { out.reply = message.str_or("id", "")? }
-    let blocks = message.field("content")?
-    if blocks.kind()? != .Array { return out }
-    while blocks.next_elem()? is .Some(block) {
-        if block.kind()? != .Object { continue }
-        let what = block.str_or("type", "")?
-        if what == "tool_use" { out.calls.push(block.str_or("id", "")?) }
-        if what == "tool_result" { out.answers.push(block.str_or("tool_use_id", "")?) }
+priv fn links_of(line: [u8]) -> Links fails { std.json.Bad } {
+    let record = transcript.Record.read(line)?
+    let content = record.content()?
+    let out = Links { reply: content.reply_id()? }
+    while content.next_block()? is .Some(block) {
+        if block.kind == .ToolUse { out.calls.push(block.call_id()?) }
+        if block.kind == .ToolResult { out.answers.push(block.call_id()?) }
     }
     out
-}
-
-priv fn is_human(origin: std.json.Cursor) -> bool fails { std.json.Bad } { origin.str_or("kind", "")? == "human" }
-
-/// How text the harness wrote opens, for records that don't carry an `origin`.
-priv const INJECTED_OPENINGS: [str; 8] = [
-    "<task-notification>", "<system-reminder>", "<local-command-caveat>", "<local-command-stdout>",
-    "<local-command-stderr>", "<bash-stdout>", "<bash-stderr>", "[Request interrupted by user",
-]
-
-priv fn starts_injected(raw_content: [u8]) -> bool {
-    let block = "[{\"type\":\"text\",\"text\":\""
-    let from = if raw_content.starts_with(block) { block.len() } else { 1 }
-    if from >= raw_content.len() { return false }
-    let head = raw_content[from..]
-    for opening in INJECTED_OPENINGS {
-        if head.starts_with(opening) { return true }
-    }
-    false
-}
-
-/// The kinds wanted, and the kind of the first block taken.
-@derive(Copy)
-priv struct Extract { kinds: KindSet, first: Option<Kind> = .None }
-
-priv fn Extract.take(mut x: Extract, k: Kind) -> bool {
-    if !x.kinds.contains(k) { return false }
-    if x.first.is_none() { x.first = .Some(k) }
-    true
-}
-
-/// Appends the wanted text of a content value: a bare string, or an array of strings and blocks.
-/// `author` is the kind of its plain text.
-priv fn read_content(content: std.json.Cursor, author: Kind, mut out: Extract, mut text: std.bytes.Bytes) fails { std.json.Bad } {
-    match content.kind()? {
-        .Str => push_text(content, author, mut out, mut text)?,
-        .Array => {
-            let items = content
-            while items.next_elem()? is .Some(item) {
-                match item.kind()? {
-                    .Str => push_text(item, author, mut out, mut text)?,
-                    .Object => read_block(item, author, mut out, mut text)?,
-                    .Null | .Bool | .Number | .Array => (),
-                }
-            }
-        }
-        .Null | .Bool | .Number | .Object => (),
-    }
-}
-
-priv fn read_block(block: std.json.Cursor, author: Kind, mut out: Extract, mut text: std.bytes.Bytes) fails { std.json.Bad } {
-    let what = block.str_or("type", "")?
-    if what == "text" {
-        push_text(block.field("text")?, author, mut out, mut text)?
-    } else if what == "thinking" {
-        push_text(block.field("thinking")?, .Thinking, mut out, mut text)?
-    } else if what == "tool_result" {
-        if block.opt_field("content")? is .Some(result) { read_content(result, .ToolResult, mut out, mut text)? }
-    } else if what == "tool_use" && out.take(.ToolUse) {
-        start_line(mut text)
-        push_str(block.field("name")?, mut text)?
-        push_input(block.field("input")?, "", mut text)?
-    }
-}
-
-priv fn push_text(s: std.json.Cursor, kind: Kind, mut out: Extract, mut text: std.bytes.Bytes) fails { std.json.Bad } {
-    if s.as_str_raw()?.is_empty() || !out.take(kind) { return }
-    start_line(mut text)
-    push_str(s, mut text)?
-}
-
-/// A tool's input as `key: value` lines. Nested values print under their own nearest key, so all
-/// text but the `: ` comes from the record; [[plain_run]] relies on that.
-priv fn push_input(value: std.json.Cursor, key: str, mut text: std.bytes.Bytes) fails { std.json.Bad } {
-    match value.kind()? {
-        .Object => {
-            let fields = value
-            while fields.next_field()? is .Some(f) { push_input(f.value, std.json.key_str(f.key_raw)?, mut text)? }
-        }
-        .Array => {
-            let items = value
-            while items.next_elem()? is .Some(item) { push_input(item, key, mut text)? }
-        }
-        .Str => {
-            start_line(mut text)
-            text.push_str(key)
-            text.push_str(": ")
-            push_str(value, mut text)?
-        }
-        .Null | .Bool | .Number => {
-            start_line(mut text)
-            text.push_str(key)
-            text.push_str(": ")
-            text.push_bytes(value.raw()?)
-        }
-    }
-}
-
-priv fn start_line(mut text: std.bytes.Bytes) {
-    if !text.is_empty() { text.push_byte('\n') }
-}
-
-priv fn push_str(s: std.json.Cursor, mut text: std.bytes.Bytes) fails { std.json.Bad } {
-    let raw = s.as_str_raw()?
-    if std.bytes.find_byte(raw, 0, raw.len(), '\\') == raw.len() { text.push_bytes(raw) } else { text.push_str(s.as_str()?) }
 }

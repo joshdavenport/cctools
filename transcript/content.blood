@@ -1,0 +1,147 @@
+namespace transcript
+
+/// What a record says: its blocks, and the reply they are part of. Nothing in it is decoded yet.
+pub struct Content {
+    /// The kind of the record's plain text.
+    priv author: Kind = .Meta,
+    priv value: std.json.Cursor = std.json.Cursor.new(""),
+    priv left: Left = .Nothing,
+    /// The API message, for a record from Claude.
+    priv reply: Option<std.json.Cursor> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Left { Nothing, Text, Items }
+
+/// `value` is a bare string, or an array of strings and block objects.
+priv fn content_of(value: std.json.Cursor, author: Kind) -> Content fails { std.json.Bad } {
+    let left: Left = match value.kind()? {
+        .Str => .Text,
+        .Array => .Items,
+        .Null | .Bool | .Number | .Object => .Nothing,
+    }
+    Content { author, value, left }
+}
+
+/// The ID shared by every record of one reply from Claude, or `""` if it isn't from Claude.
+pub fn Content.reply_id(c: Content) -> str fails { std.json.Bad } {
+    if c.reply is .Some(m) { m.str_or("id", "")? } else { "" }
+}
+
+/// The next block, in the record's order. Images and other blocks of no [[Kind]] are passed over.
+pub fn Content.next_block(mut c: Content) -> Option<Block> fails { std.json.Bad } {
+    if c.left == .Text {
+        c.left = .Nothing
+        return .Some(Block { kind: c.author, value: c.value })
+    }
+    while c.left == .Items {
+        let .Some(item) = c.value.next_elem()? else {
+            c.left = .Nothing
+            break
+        }
+        let block = block_of(item, c.author)?
+        if block.is_some() { return block }
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct Block {
+    kind: Kind,
+    /// The block's object, or a bare string of text.
+    priv value: std.json.Cursor,
+}
+
+priv fn block_of(item: std.json.Cursor, author: Kind) -> Option<Block> fails { std.json.Bad } {
+    match item.kind()? {
+        .Str => return .Some(Block { kind: author, value: item }),
+        .Object => (),
+        .Null | .Bool | .Number | .Array => return .None,
+    }
+    let what = item.str_or("type", "")?
+    if what == "text" {
+        .Some(Block { kind: author, value: item })
+    } else if what == "thinking" {
+        .Some(Block { kind: .Thinking, value: item })
+    } else if what == "tool_use" {
+        .Some(Block { kind: .ToolUse, value: item })
+    } else if what == "tool_result" {
+        .Some(Block { kind: .ToolResult, value: item })
+    } else {
+        .None
+    }
+}
+
+/// The ID a tool call shares with its result, or `""` for any other block.
+pub fn Block.call_id(b: Block) -> str fails { std.json.Bad } {
+    match b.kind {
+        .ToolUse => b.value.str_or("id", "")?,
+        .ToolResult => b.value.str_or("tool_use_id", "")?,
+        .User | .Assistant | .Thinking | .System | .Meta => "",
+    }
+}
+
+/// Appends the block's text, on a new line if `text` already holds any. A tool call reads as its
+/// name, then its input as `key: value` lines. An empty block appends nothing.
+pub fn Block.push_text(b: Block, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+    match b.kind {
+        .ToolUse => {
+            push_line(b.value.field("name")?, mut text)?
+            push_input(b.value.field("input")?, "", mut text)?
+        }
+        .ToolResult => if b.value.opt_field("content")? is .Some(value) {
+            let parts = content_of(value, .ToolResult)?
+            while parts.next_block()? is .Some(part) {
+                if part.kind == .ToolResult { push_line(part.string("text")?, mut text)? }
+            }
+        },
+        .Thinking => push_line(b.string("thinking")?, mut text)?,
+        .User | .Assistant | .System | .Meta => push_line(b.string("text")?, mut text)?,
+    }
+}
+
+priv fn Block.string(b: Block, key: str) -> std.json.Cursor fails { std.json.Bad } {
+    if b.value.kind()? == .Object { b.value.field(key)? } else { b.value }
+}
+
+/// Nested values print under their own nearest key, so all text but the `: ` comes from the
+/// record. `ccgrep` relies on that to pass over records that can't match without decoding them.
+priv fn push_input(value: std.json.Cursor, key: str, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+    match value.kind()? {
+        .Object => {
+            let fields = value
+            while fields.next_field()? is .Some(f) { push_input(f.value, std.json.key_str(f.key_raw)?, mut text)? }
+        }
+        .Array => {
+            let items = value
+            while items.next_elem()? is .Some(item) { push_input(item, key, mut text)? }
+        }
+        .Str => {
+            start_line(mut text)
+            text.push_str(key)
+            text.push_str(": ")
+            push_str(value, mut text)?
+        }
+        .Null | .Bool | .Number => {
+            start_line(mut text)
+            text.push_str(key)
+            text.push_str(": ")
+            text.push_bytes(value.raw()?)
+        }
+    }
+}
+
+priv fn push_line(s: std.json.Cursor, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+    if s.as_str_raw()?.is_empty() { return }
+    start_line(mut text)
+    push_str(s, mut text)?
+}
+
+priv fn start_line(mut text: std.bytes.Bytes) {
+    if !text.is_empty() { text.push_byte('\n') }
+}
+
+priv fn push_str(s: std.json.Cursor, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+    let raw = s.as_str_raw()?
+    if std.bytes.find_byte(raw, 0, raw.len(), '\\') == raw.len() { text.push_bytes(raw) } else { text.push_str(s.as_str()?) }
+}

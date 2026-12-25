@@ -23,7 +23,7 @@ just verify      # typecheck, lint and test
 just test since  # only tests whose name contains "since"
 ```
 
-`just` lists the rest. Each tool has its own folder, which is also a Blood package.
+`just` lists the rest. Each tool has its own folder, which is also a Blood package. `transcript` holds what they share about the format of a transcript.
 
 ## License
 

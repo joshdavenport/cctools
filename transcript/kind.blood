@@ -1,0 +1,26 @@
+namespace transcript
+
+/// What wrote a piece of transcript text. One record can hold several kinds of block.
+@derive(Copy, Eq)
+pub enum Kind { User, Assistant, Thinking, ToolUse, ToolResult, System, Meta }
+
+priv const KINDS: [Kind; 7] = [.User, .Assistant, .Thinking, .ToolUse, .ToolResult, .System, .Meta]
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .User => "user",
+        .Assistant => "assistant",
+        .Thinking => "thinking",
+        .ToolUse => "tool-use",
+        .ToolResult => "tool-result",
+        .System => "system",
+        .Meta => "meta",
+    }
+}
+
+pub fn Kind.from_name(name: str) -> Option<Kind> {
+    for k in KINDS {
+        if k.name() == name { return .Some(k) }
+    }
+    .None
+}

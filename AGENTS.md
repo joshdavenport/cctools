@@ -11,6 +11,7 @@ Use the `just` recipes instead of calling `blood` for these; `just` lists them a
 ## Organisation
 
 - Tools never import each other. Code that two tools need goes in a shared package; until then it stays in the tool that uses it.
+- `transcript` is that package for what a transcript record holds. The tools' tests cover it; it has none of its own.
 - Test each tool through its command line: arguments and files in; stdout, stderr and exit code out.
 - Each tool has its own README. The one at the root introduces them all.
 

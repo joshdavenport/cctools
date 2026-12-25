@@ -223,8 +223,6 @@ priv fn parse_kinds(list: str) -> KindSet fails { Usage } {
 }
 
 priv fn parse_kind(name: str) -> KindSet fails { Usage } {
-    for k in KINDS {
-        if k.name() == name { return KindSet {}.with(k) }
-    }
+    if transcript.Kind.from_name(name) is .Some(k) { return KindSet {}.with(k) }
     fail Usage { message: "unknown type '$name': use user, assistant, thinking, tool-use, tool-result, system, meta, default or all" }
 }

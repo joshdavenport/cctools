@@ -34,15 +34,12 @@ pub fn write_found(mut out: std.bytes.Bytes, src: Source, found: Found, style: S
 }
 
 priv fn write_header(mut out: std.bytes.Bytes, src: Source, h: Hit, style: Style) needs { std.sys.Clock } {
-    let head = "${src.label}  ${src.project}  ${local_time(h.ts)}  ${h.kind.name()}"
-    if !h.id.is_empty() { head.push("  ${short_id(h.id)}") }
+    let head = "${src.label}  ${src.project}  ${transcript.local_time(h.ts, "%F %H:%M")}  ${h.kind.name()}"
+    if !h.id.is_empty() { head.push("  ${transcript.short_id(h.id)}") }
     if style.line_numbers { head.push("  line ${h.line}") }
     if !h.matched { head.push("  (context)") }
     push_line(mut out, if style.color { "${if h.matched { BOLD } else { DIM }}$head$RESET" } else { head })
 }
-
-/// The first group of a UUID: 8 characters, which `--id` almost never finds ambiguous.
-priv fn short_id(id: str) -> str { id[..id.find("-") ?? id.len()].clone() }
 
 priv fn write_text(mut out: std.bytes.Bytes, h: Hit, style: Style) {
     let d = h.text.view_of()
@@ -59,7 +56,7 @@ priv fn write_text(mut out: std.bytes.Bytes, h: Hit, style: Style) {
 
 priv fn write_spans(mut out: std.bytes.Bytes, src: Source, h: Hit, style: Style) {
     let d = h.text.view_of()
-    let prefix = if style.headers { "${src.label}:${h.kind.name()}:${short_id(h.id)}:${if style.line_numbers { "${h.line}:" } else { "" }}" } else { "" }
+    let prefix = if style.headers { "${src.label}:${h.kind.name()}:${transcript.short_id(h.id)}:${if style.line_numbers { "${h.line}:" } else { "" }}" } else { "" }
     for s in h.spans {
         out.push_str(prefix)
         push_line(mut out, d[s.lo..s.hi])

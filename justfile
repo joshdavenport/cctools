@@ -13,7 +13,7 @@ check:
 
 # Lint our packages (not their dependencies)
 lint:
-    blood lint ccgrep
+    blood lint ccgrep transcript
 
 # Run the tests, or only those whose name contains FILTER
 test FILTER="":
