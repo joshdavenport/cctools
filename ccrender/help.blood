@@ -21,8 +21,8 @@ made to files, are shown as diffs. What Edit and Write give back is left out if 
 
 With -f md, the conversation is written as Markdown, ready to paste. Messages stay as they were
 written, with a line between them, and what tools were given and gave back is in code blocks. With
--f html it's one page to send or keep, in light or dark to suit the reader. It loads nothing from
-elsewhere, so images from the web are links. Tool calls and results are complete unless TYPE=short.
+-f html it's one page to send or keep, in light or dark to suit the reader. It holds all it shows,
+so images from the web are links. Tool calls and results are complete, with long ones collapsed.
 
 Options:
   --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
@@ -31,9 +31,9 @@ Options:
                      user, assistant, thinking, tool-use, tool-result, system,
                      meta (text that Claude Code added), tools (tool-use,tool-result), all
   --max-lines N    Lines to print of each tool call's input, of its output, and of the changes it
-                     made to files, counted after wrapping (-f md doesn't wrap). Default: 20. Other
-                     types are only cut by TYPE=short, and -f html ignores this
-  --no-limit       Print all of what --max-lines would cut
+                     made to files, counted after any wrapping. Default: 20. With -f html, longer
+                     ones are collapsed instead of cut. Other types are only cut by TYPE=short
+  --no-limit       Print all of what --max-lines would cut, or with -f html, start it open
   --no-group       Print each transcript record by itself, without joining the parts of a reply
                      or putting results under their calls
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;

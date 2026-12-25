@@ -23,7 +23,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     // What was piped in was chosen already.
     let show = if o.files.is_empty() { Show.all() } else { Show.chat() }
     show.change(o.show)
-    let c = Conversation { show: show.clone(), group: o.group, home: std.sys.home_dir() ?? "" }
+    let c = Conversation { show: show.clone(), group: o.group, reading: Reading { home: std.sys.home_dir() ?? "", keep_images: o.format == .Html } }
     let unreadable = false
     if o.files.is_empty() {
         if std.sys.Stdio.is_tty(0) { fail options.Usage { message: "no input: name a transcript file, or pipe in ccgrep's results; see ccrender --help" } }

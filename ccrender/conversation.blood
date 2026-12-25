@@ -7,12 +7,19 @@ pub struct Conversation {
     show: Show,
     /// Whether to join the lines of a reply, and put results under their calls.
     group: bool,
-    /// The reader's home directory, which paths show as `~`. `""` if it isn't known.
-    home: str,
+    reading: Reading,
     /// Where the last session has each reply from Claude, by the ID its lines share.
     priv replies: Map<str, u64> = Map.new<str, u64>(),
     /// Where the last session has each tool call with no result yet, by the ID it shares with its result.
     priv calls: Map<str, Place> = Map.new<str, Place>(),
+}
+
+/// What the text of a conversation depends on, besides the transcript.
+pub struct Reading {
+    /// The reader's home directory, which paths show as `~`. `""` if it isn't known.
+    home: str,
+    /// Whether to keep images, for a format that can show them. Others get placeholders in the text.
+    keep_images: bool,
 }
 
 /// A block, by its message and its place in that.
@@ -62,6 +69,8 @@ pub struct Block {
     text: str = "",
     /// The call or the result that it is, if it's either.
     tool: Tool = Tool {},
+    /// The image that `text` stands for, if it's one to show.
+    picture: Option<Picture> = .None,
 }
 
 /// A line that isn't a JSON record. Counts from 1.
@@ -121,14 +130,14 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
                 if is_off {
                     c.sessions[last].messages[at.message].blocks[at.block].tool.failed = b.failed()?
                 } else {
-                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record, cut_short, c.home)?
+                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record, cut_short, c.reading)?
                 }
                 c.calls.remove(call_id)
                 continue
             }
         }
         if is_off { continue }
-        let .Some(block) = read_block(item, kind, c.home)? else { continue }
+        let .Some(block) = read_block(item, kind, c.reading)? else { continue }
         let author: Author = match kind {
             .User => if record.in_subagent()? { .Prompt } else { .Person },
             .Assistant | .Thinking | .ToolUse => .Claude,
@@ -147,46 +156,47 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
 }
 
 /// An item ready to print, or `None` if it has nothing to show.
-priv fn read_block(item: transcript.Item, kind: transcript.Kind, home: str) -> Option<Block> fails { std.json.Bad } {
+priv fn read_block(item: transcript.Item, kind: transcript.Kind, reading: Reading) -> Option<Block> fails { std.json.Bad } {
     let raw = std.bytes.Bytes.new()
     let .Block(b) = item else {
         push_item(item, mut raw)?
-        return .Some(Block { kind, text: clean(raw.view_of()) })
+        let picture: Option<Picture> = if reading.keep_images && item is .Image(image) { read_picture(image) } else { .None }
+        return .Some(Block { kind, text: clean(raw.view_of()), picture })
     }
-    if kind == .ToolUse { return .Some(Block { kind, tool: read_call(b, home)? }) }
-    if kind == .ToolResult { return .Some(Block { kind, tool: read_result(b)? }) }
+    if kind == .ToolUse { return .Some(Block { kind, tool: read_call(b, reading.home)? }) }
+    if kind == .ToolResult { return .Some(Block { kind, tool: read_result(b, reading)? }) }
     b.push_text(mut raw)?
     let text = clean(raw.view_of())
     if text.is_empty() { .None } else { .Some(Block { kind, text }) }
 }
 
-/// What a tool gave back, as text.
-pub fn output_text(result: transcript.Block) -> str fails { std.json.Bad } {
+/// What a tool gave back, as text, with any images to show in between.
+pub fn output_parts(result: transcript.Block, reading: Reading) -> Vec<Part> fails { std.json.Bad } {
+    let parts: Vec<Part> = []
     let raw = std.bytes.Bytes.new()
-    let parts = result.output()?
-    while parts.next_item()? is .Some(part) { push_item(part, mut raw)? }
-    clean(raw.view_of())
+    let output = result.output()?
+    while output.next_item()? is .Some(item) {
+        if reading.keep_images && item is .Image(image) && read_picture(image) is .Some(picture) {
+            parts.append_move(text_parts(clean(raw.view_of())))
+            raw.clear()
+            parts.push(.Image(picture.clone()))
+        } else {
+            push_item(item, mut raw)?
+        }
+    }
+    parts.append_move(text_parts(clean(raw.view_of())))
+    parts
 }
 
 /// Appends an item as text, on a new line if `text` already holds any.
 priv fn push_item(item: transcript.Item, mut text: std.bytes.Bytes) fails { std.json.Bad } {
     let line = match item {
         .Block(b) => return b.push_text(mut text)?,
-        .Image(image) => placeholder(image)?,
+        .Image(image) => placeholder(image),
         .FoundTool(name) => name.clone(),
     }
     if !text.is_empty() { text.push_byte('\n') }
     text.push_str(line)
-}
-
-/// What stands for an image, such as `[image: PNG, 340KB]`.
-priv fn placeholder(image: transcript.Image) -> str fails { std.json.Bad } {
-    let media_type = clean_line(image.media_type()?)
-    let details: Vec<str> = []
-    if !media_type.is_empty() { details.push(std.text.ascii_upper_str(media_type.strip_prefix("image/") ?? media_type.clone())) }
-    let size = image.size()?
-    if size > 0 { details.push("${std.text.ascii_upper_str(short_count(size))}B") }
-    if details.is_empty() { "[image]" } else { "[image: ${std.text.join(details, ", ")}]" }
 }
 
 priv fn Conversation.forget(mut c: Conversation) {
@@ -217,7 +227,7 @@ priv fn Conversation.message_for(mut c: Conversation, record: transcript.Record,
         c.sessions.push(Session {
             id: clean_line(record.session() ?? ""),
             subagent: clean_line(record.subagent() ?? ""),
-            directory: transcript.short_path(clean_line(record.directory() ?? ""), c.home),
+            directory: transcript.short_path(clean_line(record.directory() ?? ""), c.reading.home),
             ts: ts.clone(),
         })
         c.forget()

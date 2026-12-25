@@ -93,6 +93,7 @@ priv fn write_part(move page: Page, part: Part, layout: Layout) -> Page {
             page.end_cut(start, layout.limit)
         }
         .Text(text) => write_excerpt(mut page, text, "", .None, layout.limit),
+        .Image(_) => write_excerpt(mut page, part.words(), "", .None, layout.limit),
         .Command(command) => write_excerpt(mut page, command, "", .Prompt, layout.limit),
         .Code { language, text, first_line } => {
             let gutter: Gutter = if first_line is .Some(n) { .Numbers(n) } else { .None }

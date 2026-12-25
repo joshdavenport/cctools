@@ -103,7 +103,7 @@ priv fn write_cell(mut out: str, tag: str, align: md.Align, text: [u8], mut inli
 }
 
 /// Code with a class on each part that stands out in its language.
-priv fn code_html(code: str, language: str) -> str {
+pub fn code_html(code: str, language: str) -> str {
     let out = ""
     each_tone(std.text.join(code.lines(), "\n"), language) { text, tone =>
         let class = tone_class(tone)

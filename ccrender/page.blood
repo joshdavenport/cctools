@@ -169,7 +169,7 @@ pub fn Page.end_cut(mut p: Page, start: u64, most: Option<u64>) {
 }
 
 /// The note in place of what a limit hides.
-pub fn more(hidden: u64) -> Styled { Styled.of("… $hidden more ${if hidden == 1 { "line" } else { "lines" }}", DIM) }
+pub fn more(hidden: u64) -> Styled { Styled.of("… ${count_of(hidden, "more line")}", DIM) }
 
 /// Adds one row as it is, however long.
 pub fn Page.row(mut p: Page, line: Styled) {

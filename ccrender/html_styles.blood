@@ -40,6 +40,10 @@ Every block has a data-type: user, assistant, thinking, tool-use, tool-result, s
 tool-result is inside the tool-use it answers, if that's on the page. To hide thinking, for example:
 
   [data-type="thinking"] { display: none }
+
+A tool-use also has a data-tool, with the name of its tool:
+
+  [data-tool="Bash"] { font-size: 0.9em }
 */
 :root {
   color-scheme: light dark;
@@ -123,6 +127,7 @@ input { margin: 0 0.25em 0 -1.4em; vertical-align: -0.1em; }
 blockquote { padding-left: var(--cc-space); border-left: 3px solid var(--cc-border); color: var(--cc-dim); }
 hr { border: 0; border-top: 1px solid var(--cc-border); }
 a { color: var(--cc-link); }
+img { display: block; max-width: 100%; height: auto; border-radius: 0.5em; }
 code, pre { font-family: var(--cc-font-code); font-size: 0.875em; }
 code { padding: 0.15em 0.35em; border-radius: 0.3em; background: var(--cc-surface); }
 pre { padding: var(--cc-space) calc(1.25 * var(--cc-space)); border-radius: 0.5em; background: var(--cc-surface); line-height: 1.5; tab-size: 4; overflow-x: auto; }
@@ -137,6 +142,21 @@ th { background: var(--cc-surface); }
 .name { font-weight: 600; }
 .short { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-type="tool-use"] pre, [data-type="tool-result"] pre { white-space: pre-wrap; }
+[data-type="tool-use"] { margin: calc(2 * var(--cc-space)) 0; }
+.prose { margin: var(--cc-space) 0; padding-left: var(--cc-space); border-left: 3px solid var(--cc-border); }
+/* Lines have to stay level with their numbers, so long ones scroll. */
+.numbered { display: flex; margin: var(--cc-space) 0; border-radius: 0.5em; background: var(--cc-surface); }
+.numbered pre { margin: 0; white-space: pre; }
+.numbered pre:first-child { flex: none; padding-right: 0; color: var(--cc-dim); text-align: right; user-select: none; }
+.numbered pre:last-child { flex: 1; min-width: 0; }
+/* Questions and answers are prose. */
+[data-tool="AskUserQuestion"] pre { font: inherit; }
+.failed > [data-type="tool-result"] pre, [data-type="tool-use"]:has(> p > .failed, > .failed) > [data-type="tool-result"] pre { border-left: 3px solid var(--cc-failed); }
+details { margin: var(--cc-space) 0; }
+summary { overflow: hidden; color: var(--cc-dim); font-size: 0.85em; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+summary code { margin-left: 0.5em; font-size: 1em; }
+/* Open, it says all of that itself. */
+[open] > summary code { display: none; }
 [data-type="tool-use"] > [data-type="tool-result"] { margin-left: calc(1.25 * var(--cc-space)); }
 .keyword { color: var(--cc-keyword); }
 .string { color: var(--cc-string); }

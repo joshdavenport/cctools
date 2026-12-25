@@ -62,7 +62,7 @@ priv fn write_back_as_markdown(mut out: str, steps: [Step], layout: Layout) {
 /// Adds the start of a part, up to `limit` lines, with a count of the others if there are any.
 priv fn write_excerpt_as_markdown(mut out: str, part: Part, limit: Option<u64>) {
     let (language, text) = match part {
-        .Text(text) => ("", text.clone()),
+        .Text(_) | .Image(_) => ("", part.words()),
         .Markdown(text) => ("markdown", text.clone()),
         .Command(command) => ("console", "$PROMPT$command"),
         .Code { language, text, first_line } => {

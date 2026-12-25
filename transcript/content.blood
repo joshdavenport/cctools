@@ -131,6 +131,12 @@ pub fn Image.size(i: Image) -> u64 fails { std.json.Bad } {
     data.as_str_raw()?.len() / 4 * 3
 }
 
+/// The image itself, in base64, or `""` if the record doesn't hold it that way.
+pub fn Image.base64(i: Image) -> str fails { std.json.Bad } {
+    let .Some(source) = i.value.opt_field("source")? else { return "" }
+    if source.str_or("type", "")? == "base64" { source.str_or("data", "")? } else { "" }
+}
+
 /// The ID a tool call shares with its result, or `""` for any other block.
 pub fn Block.call_id(b: Block) -> str fails { std.json.Bad } {
     match b.kind {

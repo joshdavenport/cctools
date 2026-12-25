@@ -54,6 +54,12 @@ pub fn Message.details_line(m: Message, fields: Fields) -> str needs { std.sys.C
     std.text.join(parts, " · ")
 }
 
+/// A number of things, such as `1 line` or `2 lines`.
+pub fn count_of(n: u64, thing: str) -> str { if n == 1 { "1 $thing" } else { "$n ${thing}s" } }
+
+/// A rounded size: `850B`, `212KB`, `1.2MB`.
+pub fn size_of(bytes: u64) -> str { "${std.text.ascii_upper_str(short_count(bytes))}B" }
+
 /// A rounded count: `850`, `212k`, `1.2M`.
 pub fn short_count(n: u64) -> str {
     if n < 1000 { return "$n" }

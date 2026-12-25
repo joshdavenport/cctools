@@ -47,7 +47,13 @@ priv fn write_block(mut out: str, b: Block, layout: Layout) {
     match b.kind {
         .User | .Assistant | .System | .Meta => {
             start_block(mut out, b.kind)
-            if short { write_short(mut out, "", b.text, layout) } else { write_markdown_html(mut out, b.text) }
+            if short {
+                write_short(mut out, "", b.text, layout)
+            } else if b.picture is .Some(picture) {
+                write_picture(mut out, picture)
+            } else {
+                write_markdown_html(mut out, b.text)
+            }
             out.push("</div>\n")
         }
         .Thinking => {
@@ -60,61 +66,21 @@ priv fn write_block(mut out: str, b: Block, layout: Layout) {
             }
             out.push("</div>\n")
         }
-        .ToolUse => {
-            start_block(mut out, b.kind)
-            write_call_html(mut out, b.tool, layout)
-            out.push("</div>\n")
-        }
+        .ToolUse => write_call_html(mut out, b.tool, layout),
         .ToolResult => write_back_html(mut out, b.tool.steps, layout),
     }
 }
 
 /// Every block says what it is, for stylesheets.
-priv fn start_block(mut out: str, kind: transcript.Kind) { out.push("<div data-type=\"${kind.name()}\">\n") }
+pub fn start_block(mut out: str, kind: transcript.Kind) { out.push("<div data-type=\"${kind.name()}\">\n") }
 
 /// Adds a small line about what follows, or in its place.
-priv fn write_label(mut out: str, text: str) { out.push("<p class=\"label\">${escape(text)}</p>\n") }
+pub fn write_label(mut out: str, text: str) { out.push("<p class=\"label\">${escape(text)}</p>\n") }
+
+pub fn write_picture(mut out: str, picture: Picture) { out.push("<p><img src=\"${picture.address}\" alt=\"${escape(picture.placeholder)}\"></p>\n") }
 
 /// Adds one line of `text` after `start`, which is HTML.
-priv fn write_short(mut out: str, start: str, text: str, layout: Layout) { out.push("<p class=\"short\">$start${escape(one_line(text, layout.width))}</p>\n") }
-
-/// Adds a tool call with the result it has.
-priv fn write_call_html(mut out: str, tool: Tool, layout: Layout) {
-    let class = if tool.failed { "name failed" } else { "name" }
-    // A command stands where a name would.
-    let named = tool.plain_command().is_none()
-    if layout.show.is_short(.ToolUse) {
-        write_short(mut out, if named { "<b class=\"$class\">${escape(tool.title())}</b> " } else { "" }, tool.about(), layout)
-        write_back_html(mut out, tool.steps, layout)
-        return
-    }
-    if named {
-        let beside = if tool.subject.is_empty() { "" } else { " <code>${escape(tool.subject)}</code>" }
-        out.push("<p class=\"$class\">${escape(tool.title())}$beside</p>\n")
-    }
-    for i in 0..tool.steps.len() {
-        if tool.steps[i].given is .Some(part) { write_plain(mut out, part) }
-        write_back_html(mut out, tool.steps.view_of()[i..i + 1], layout)
-    }
-}
-
-/// Adds what a tool gave back for `steps`, if there's a result.
-priv fn write_back_html(mut out: str, steps: [Step], layout: Layout) {
-    let .Some(parts) = results_of(steps) else { return }
-    start_block(mut out, .ToolResult)
-    if parts.is_empty() {
-        write_label(mut out, NO_OUTPUT)
-    } else if layout.show.is_short(.ToolResult) {
-        write_short(mut out, "", std.text.join([part.words() for part in parts], " "), layout)
-    } else {
-        for part in parts { write_plain(mut out, part) }
-    }
-    out.push("</div>\n")
-}
-
-/// Adds the whole of a part as it was written. HTML drops a line break straight after `<pre>`, so
-/// there's always one to drop.
-priv fn write_plain(mut out: str, part: Part) { out.push("<pre>\n${escape(part.words())}</pre>\n") }
+pub fn write_short(mut out: str, start: str, text: str, layout: Layout) { out.push("<p class=\"short\">$start${escape(one_line(text, layout.width))}</p>\n") }
 
 priv fn author_class(author: Author) -> str {
     match author {
