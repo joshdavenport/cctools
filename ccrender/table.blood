@@ -17,14 +17,8 @@ pub fn Table.read(text: [u8], columns: [md.TableColumn], body: u64, base: Style,
         t.heads.push(phrase_cell(c.cell.slice(text), Style { bold: true, ..base }, color, mut inlines))
         t.aligns.push(c.align)
     }
-    let cells: Vec<md.Span> = []
-    let at = body
-    while at < text.len() {
-        let end = std.bytes.find_byte(text, at, text.len(), '\n')
-        let line = text[at..end]
-        at = end + 1
-        md.split_table_row(line, mut cells)
-        let row = [phrase_cell(c.slice(line), base, color, mut inlines) for c in cells]
+    for spans in table_rows(text, body) {
+        let row = [phrase_cell(c.slice(text), base, color, mut inlines) for c in spans]
         // Cells past the last heading are kept: a stray `|` in the text makes them.
         while t.heads.len() < row.len() {
             t.heads.push(Styled {})
@@ -33,6 +27,20 @@ pub fn Table.read(text: [u8], columns: [md.TableColumn], body: u64, base: Style,
         t.rows.push(move row)
     }
     t
+}
+
+/// Where the cells of each row are in a table's text, whose rows start at `body`.
+pub fn table_rows(text: [u8], body: u64) -> Vec<Vec<md.Span>> {
+    let rows: Vec<Vec<md.Span>> = []
+    let cells: Vec<md.Span> = []
+    let at = body
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        md.split_table_row(text[at..end], mut cells)
+        rows.push([md.Span { start: at + c.start, end: at + c.end } for c in cells])
+        at = end + 1
+    }
+    rows
 }
 
 /// Writes the table as columns, or if they can't fit, as a list of its rows.

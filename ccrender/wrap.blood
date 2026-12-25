@@ -106,3 +106,10 @@ pub fn expand_tabs(line: str) -> str {
     }
     out
 }
+
+/// As much of `text` as fits on one line of `width`, ending in `…` if that isn't all.
+pub fn one_line(text: str, width: u64) -> str {
+    let line = std.text.join(std.text.split_whitespace(text), " ")
+    let end = fitting(line, width)
+    if end < line.len() { "${line[..end]}…" } else { line }
+}

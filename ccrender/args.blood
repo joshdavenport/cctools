@@ -15,10 +15,12 @@ pub struct Options {
     format: Format = .Terminal,
     /// The file to write to, in place of standard output.
     output: Option<str> = .None,
+    /// A file of styles to add to an HTML page.
+    css: Option<str> = .None,
 }
 
 @derive(Copy, Eq)
-pub enum Format { Terminal, Markdown }
+pub enum Format { Terminal, Markdown, Html }
 
 /// Which details a message's name line shows.
 @derive(Copy)
@@ -28,9 +30,9 @@ pub struct Fields { time: bool = true, id: bool = true, model: bool = true, cont
 pub enum Color { Auto, Always, Never }
 
 @derive(Copy, Eq)
-priv enum Opt { Show, MaxLines, NoLimit, NoGroup, Fields, Width, Color, Format, Output, Help }
+priv enum Opt { Show, MaxLines, NoLimit, NoGroup, Fields, Width, Color, Format, Output, Css, Help }
 
-priv const FLAGS: [options.Flag<Opt>; 10] = [
+priv const FLAGS: [options.Flag<Opt>; 11] = [
     options.Flag { opt: .Show, long: "show", takes_value: true },
     options.Flag { opt: .MaxLines, long: "max-lines", takes_value: true },
     options.Flag { opt: .NoLimit, long: "no-limit" },
@@ -41,6 +43,7 @@ priv const FLAGS: [options.Flag<Opt>; 10] = [
     // These two have no long form.
     options.Flag { opt: .Format, short: "f", long: "", takes_value: true },
     options.Flag { opt: .Output, short: "o", long: "", takes_value: true },
+    options.Flag { opt: .Css, long: "css", takes_value: true },
     options.Flag { opt: .Help, long: "help" },
 ]
 
@@ -59,6 +62,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { options.Usage } {
             .Color => o.color = parse_color(given.value)?,
             .Format => format = .Some(parse_format(given.value)?),
             .Output => o.output = .Some(given.value.clone()),
+            .Css => o.css = .Some(given.value.clone()),
             .Help => o.help = true,
         }
     }
@@ -67,6 +71,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { options.Usage } {
     } else if o.output is .Some(path) {
         o.format = format_of(path)?
     }
+    if o.css.is_some() && o.format != .Html { fail options.Usage { message: "option '--css' works only with -f html" } }
     o.files = reader.positional.clone()
     o
 }
@@ -90,15 +95,15 @@ priv fn parse_color(value: str) -> Color fails { options.Usage } {
 priv fn parse_format(value: str) -> Format fails { options.Usage } {
     if value == "terminal" { return .Terminal }
     if value == "md" { return .Markdown }
-    if value == "html" { fail options.Usage { message: "html isn't supported yet: use -f terminal or -f md" } }
-    fail options.Usage { message: "unknown format '$value': use terminal or md" }
+    if value == "html" { return .Html }
+    fail options.Usage { message: "unknown format '$value': use terminal, md or html" }
 }
 
 /// The format that a file's extension stands for.
 priv fn format_of(path: str) -> Format fails { options.Usage } {
     let extension = std.path.extension(path) ?? ""
     if extension == "md" || extension == "html" { return parse_format(extension)? }
-    fail options.Usage { message: "can't tell the format of $path from its name: end it in .md, or choose a format with -f" }
+    fail options.Usage { message: "can't tell the format of $path from its name: end it in .md or .html, or choose a format with -f" }
 }
 
 /// A comma list of field names, or `none`.

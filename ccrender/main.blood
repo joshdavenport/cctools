@@ -19,6 +19,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         std.sys.Stdio.write_out(HELP)?
         return 0
     }
+    let css: Option<str> = if o.css is .Some(path) { .Some(read_css(path)?) } else { .None }
     // What was piped in was chosen already.
     let show = if o.files.is_empty() { Show.all() } else { Show.chat() }
     show.change(o.show)
@@ -44,6 +45,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     match o.format {
         .Terminal => write_terminal(mut out, c, layout),
         .Markdown => write_as_markdown(mut out, c, layout),
+        .Html => write_page(mut out, c, css, layout),
     }
     if o.output is .Some(path) {
         // With nothing to print, keep a file that's already there rather than empty it.
@@ -61,11 +63,16 @@ priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage 
     }
 }
 
+priv fn read_css(path: str) -> str needs { std.sys.Fs } fails { options.Usage } {
+    try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail options.Usage { message: "can't read $path" } }
+}
+
 priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { options.Usage } {
     try { std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => fail options.Usage { message: "can't write $path" } }
 }
 
-/// How the output looks. Markdown has no color, and only its short lines are cut to the width.
+/// How the output looks. Only a terminal has color or a limit to its width: in the other formats, only
+/// short lines are cut to it.
 pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64> }
 
 priv fn layout_for(o: Options, move show: Show) -> Layout needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } {
@@ -74,8 +81,8 @@ priv fn layout_for(o: Options, move show: Show) -> Layout needs { std.sys.Env, s
         .Never => false,
         .Auto => o.output.is_none() && std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(),
     }
-    // Markdown is for reading elsewhere, so this terminal's width doesn't matter to it.
-    let width = o.width ?? (if o.format == .Markdown { MAX_DEFAULT_WIDTH } else { default_width() })
+    // The others are for reading elsewhere, so this terminal's width doesn't matter to them.
+    let width = o.width ?? (if o.format == .Terminal { default_width() } else { MAX_DEFAULT_WIDTH })
     Layout { width, color, fields: o.fields, show, limit: o.limit }
 }
 

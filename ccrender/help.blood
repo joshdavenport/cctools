@@ -20,7 +20,9 @@ its tool's name, or with $ for a shell command that didn't fail. Edits, and chan
 made to files, are shown as diffs. What Edit and Write give back is left out if it adds nothing.
 
 With -f md, the conversation is written as Markdown, ready to paste. Messages stay as they were
-written, with a line between them, and what tools were given and gave back is in code blocks.
+written, with a line between them, and what tools were given and gave back is in code blocks. With
+-f html it's one page to send or keep, in light or dark to suit the reader. It loads nothing from
+elsewhere, so images from the web are links. Tool calls and results are always complete.
 
 Options:
   --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
@@ -30,20 +32,22 @@ Options:
                      meta (text that Claude Code added), tools (tool-use,tool-result), all
   --max-lines N    Lines to print of each tool call's input, of its output, and of the changes it
                      made to files, counted after wrapping (-f md doesn't wrap). Default: 20. Other
-                     types are only cut by TYPE=short
+                     types are only cut by TYPE=short, and -f html cuts nothing else either
   --no-limit       Print all of what --max-lines would cut
   --no-group       Print each transcript record by itself, without joining the parts of a reply
                      or putting results under their calls
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;
                      or none. Default: all of them
   --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100.
-                     With -f md, only TYPE=short is cut to this, and the default is always 100
+                     With -f md or html, only TYPE=short is cut to this, and the default is 100
   --color WHEN     auto, always or never. Default: auto, which colors only a terminal, and
-                     only if NO_COLOR isn't set. -f md is never colored
-  -f FORMAT        terminal or md (Markdown). Default: from the -o file's extension, or terminal
+                     only if NO_COLOR isn't set. Only -f terminal uses it
+  -f FORMAT        terminal, md (Markdown) or html. Default: from -o's extension, or terminal
   -o FILE          Write to FILE instead of printing, replacing what's in it. A name ending in .md
-                     means -f md, and any other needs -f. Nothing is written if there's nothing
-                     to print
+                     or .html sets the format, and any other needs -f. Nothing is written if
+                     there's nothing to print
+  --css FILE       Add your own styles to an -f html page, after its own. A comment at the top of
+                     the page's styles lists the variables and labels to use
 
 Exit status: 0 if anything was printed or written, 1 if there was nothing to print, 2 on an error.
 
@@ -54,5 +58,6 @@ Examples:
   ccrender --show all=off,system session.jsonl       Read only the system prompt
   ccgrep -lw 'test|lint' | xargs ccrender            Read every session that matches
   ccrender -o notes.md session.jsonl                 Save a session as Markdown
+  ccrender -o session.html session.jsonl             Save a session as a page
   ccrender --color always session.jsonl | less -R    Page through a session in color
 "#

@@ -1,0 +1,362 @@
+namespace ccrender
+
+// The HTML format, through the command line as in ccrender_tests.blood.
+
+const EXCHANGE_HTML: str = r#"<section>
+<h1>~/src/app · 20 Dec 2026 · session 11111111</h1>
+<article class="you">
+<header><h2>You</h2> <span>14:02 · 3f9a1c2e</span></header>
+<div data-type="user">
+<p>fix the &quot;parser&quot;</p>
+<p>please</p>
+</div>
+</article>
+<article class="claude">
+<header><h2>Claude</h2> <span>14:03 · b01d77aa · opus-5-6 · 212k tokens</span></header>
+<div data-type="assistant">
+<p>The parser drops the last line.</p>
+</div>
+</article>
+</section>
+"#
+
+/// What a page shows, which is everything in its `main`.
+fn main_of(page: str) -> str {
+    let start = (page.find("<main>\n") ?? 0) + 7
+    page[start..page.find_from("</main>\n</body>\n</html>\n", start) ?? start].clone()
+}
+
+test "-f html writes a page, as does -o with a name ending in .html" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["-f", "html", "/s.jsonl"])?
+        assert r.err == ""
+        assert r.code == 0
+        assert r.out.starts_with("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+        assert r.out.contains("\n<title>~/src/app · 20 Dec 2026 · session 11111111</title>\n")
+        assert main_of(r.out) == EXCHANGE_HTML
+        assert ran(["-o", "/page.html", "/s.jsonl"])?.out == ""
+        assert std.sys.Fs.read_text("/page.html")? == r.out
+    }
+}
+
+/// What `text` from a person is as HTML.
+fn html_of(text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(human(M1, "2026-12-20T14:02:00.000Z", text))
+    let shown = main_of(ran(["-fhtml"])?.out)
+    let start = (shown.find("<div data-type=\"user\">\n") ?? 0) + 23
+    shown[start..shown.find("</div>\n</article>") ?? start].clone()
+}
+
+test "Markdown is formatted, with headings below those of the page" {
+    provide { TestHost } {
+        assert html_of(r#"# Plan\n\nIt's *one* **of** ~~two~~ `<b>`:\n\n---\n\n> a\n>\n> > b"#)? == r#"<h3>Plan</h3>
+<p>It&#39;s <em>one</em> <strong>of</strong> <del>two</del> <code>&lt;b&gt;</code>:</p>
+<hr>
+<blockquote>
+<p>a</p>
+<blockquote>
+<p>b</p>
+</blockquote>
+</blockquote>
+"#
+        // The page's own go down to 2, and HTML's only to 6.
+        assert html_of(r###"## a\n\n###### b"###)? == "<h4>a</h4>\n<h6>b</h6>\n"
+        // Nothing is all that Markdown makes of this.
+        assert html_of("#")? == "<p>#</p>\n"
+    }
+}
+
+test "line breaks, indentation and definitions stay as they were written in HTML" {
+    provide { TestHost } {
+        assert html_of(r#"a\n    b  c"#)? == "<p>a<br>    b  c</p>\n"
+        assert html_of(r#"see [1]\n\n[1]: https://x.dev"#)? == "<p>see <a href=\"https://x.dev\">1</a></p>\n<p>[1]: https://x.dev</p>\n"
+    }
+}
+
+test "lists keep their numbers, nesting and checkboxes in HTML" {
+    provide { TestHost } {
+        assert html_of(r#"3. a\n   - [x] b\n   - [ ] c\n5. d"#)? == r#"<ol class="tight">
+<li value="3">
+<p>a</p>
+<ul class="tight">
+<li>
+<p><input type="checkbox" disabled checked> b</p>
+</li>
+<li>
+<p><input type="checkbox" disabled> c</p>
+</li>
+</ul>
+</li>
+<li value="5">
+<p>d</p>
+</li>
+</ol>
+"#
+        assert html_of(r#"- a\n\n- b"#)? == "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n"
+        // One with nothing in it to put a checkbox beside.
+        assert html_of(r#"-\n- [x] # a"#)?.contains("<li>\n</li>\n")
+    }
+}
+
+test "tables have a heading for every cell, and can scroll by themselves" {
+    provide { TestHost } {
+        assert html_of(r#"| a | b |\n|--:|:-:|\n| `x\\|y` | <i> | z |\n| w |"#)? == r#"<div class="table"><table>
+<thead>
+<tr><th class="right">a</th><th class="center">b</th><th></th></tr>
+</thead>
+<tbody>
+<tr><td class="right"><code>x|y</code></td><td class="center">&lt;i&gt;</td><td>z</td></tr>
+<tr><td class="right">w</td></tr>
+</tbody>
+</table></div>
+"#
+    }
+}
+
+test "code is highlighted in HTML if its language is known, and keeps its spacing" {
+    provide { TestHost } {
+        assert html_of(r#"```js title=\"a.js\"\n\tlet a = \"<\"\n\n// b\n```"#)? == r#"<p class="label">js title=&quot;a.js&quot;</p>
+<pre><code>	<span class="keyword">let</span> a = <span class="string">&quot;&lt;&quot;</span>
+
+<span class="comment">// b</span></code></pre>
+"#
+        assert html_of(r#"```\nlet a\n```"#)? == "<pre><code>let a</code></pre>\n"
+        assert html_of(r#"```nope\nlet a\n```"#)? == "<p class=\"label\">nope</p>\n<pre><code>let a</code></pre>\n"
+        assert html_of(r#"```diff\n-a\n+b\n```"#)? == "<p class=\"label\">diff</p>\n<pre><code><span class=\"removed\">-a</span>\n<span class=\"added\">+b</span></code></pre>\n"
+    }
+}
+
+test "links lead only to web, mail and relative addresses, and images are links" {
+    provide { TestHost } {
+        for (text, shown) in [
+            (r#"[a *b*](https://x.dev?a=1&b='2')"#, "<a href=\"https://x.dev?a=1&amp;b=&#39;2&#39;\">a <em>b</em></a>"),
+            ("[a](MAILTO:jo@x.dev) [b](../b.md#c)", "<a href=\"MAILTO:jo@x.dev\">a</a> <a href=\"../b.md#c\">b</a>"),
+            ("https://x.dev www.x.dev jo@x.dev", "<a href=\"https://x.dev\">https://x.dev</a> <a href=\"http://www.x.dev\">www.x.dev</a> <a href=\"mailto:jo@x.dev\">jo@x.dev</a>"),
+            ("[a](javascript:alert(1)) [b](data:text/html,x) [c](JaVaScRiPt:alert(1))", "a b c"),
+            // Removing a control character mustn't make an address that would have been refused.
+            ("[a](java&#155;script:alert(1)) [b](java&#1;script:alert(1)) [c](&#1;javascript:alert(1)) [d](java&#10;script:x)", "a b c d"),
+            (r#"[a](x\"onclick=\"y)"#, "<a href=\"x&quot;onclick=&quot;y\">a</a>"),
+            ("![a <b>](https://x.dev/a.png) ![](b.png)", "<a href=\"https://x.dev/a.png\">[image: a &lt;b&gt;]</a> <a href=\"b.png\">[image]</a>"),
+            ("![a](data:image/png;base64,AA)", "[image: a]"),
+            // A link can't be inside another.
+            ("[![a](https://x.dev/a.png)](https://y.dev)", "<a href=\"https://y.dev\">[image: a]</a>"),
+            ("![a [b](https://x.dev)](https://y.dev) c", "<a href=\"https://y.dev\">[image: a b]</a> c"),
+            ("[![a](https://x.dev/a.png)](javascript:x)", "<a href=\"https://x.dev/a.png\">[image: a]</a>"),
+        ] {
+            assert html_of(text)? == "<p>$shown</p>\n"
+        }
+    }
+}
+
+test "HTML in a message is shown as text" {
+    provide { TestHost } {
+        assert html_of(r#"a <img src=x onerror=alert(1)> b"#)? == "<p>a &lt;img src=x onerror=alert(1)&gt; b</p>\n"
+        assert html_of(r#"<script>\n  alert('&amp;')\n</script>\n\nb"#)? == "<p>&lt;script&gt;<br>  alert(&#39;&amp;amp;&#39;)<br>&lt;/script&gt;</p>\n<p>b</p>\n"
+        assert html_of(r#"</div></main><style>*{}</style>"#)? == "<p>&lt;/div&gt;&lt;/main&gt;&lt;style&gt;*{}&lt;/style&gt;</p>\n"
+        // Decoded, these would be tags and an escape sequence.
+        assert html_of("&lt;b&gt; a&#27;[31mb&#155;c")? == "<p>&lt;b&gt; a[31mbc</p>\n"
+    }
+}
+
+/// What `args` print of `input` as HTML with bare names, in its only section and after its title.
+fn shown_html(args: Vec<str>, input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(input)
+    let all: Vec<str> = ["-fhtml", "--fields=none"]
+    for a in args { all.push(a.clone()) }
+    let shown = main_of(ran(all)?.out)
+    shown[(shown.find("</h1>\n") ?? 0) + 6..shown.find("</section>") ?? 0].clone()
+}
+
+test "every type has an HTML form, labelled with its name, and tools as plain text" {
+    provide { TestHost } {
+        assert shown_html([], every_type())? == r#"<article class="other">
+<header><h2>System prompt</h2></header>
+<div data-type="system">
+<p>You are <em>terse</em>.</p>
+</div>
+<div data-type="system">
+<p>Be kind.</p>
+</div>
+</article>
+<article class="you">
+<header><h2>You</h2></header>
+<div data-type="user">
+<p>fix the parser</p>
+</div>
+</article>
+<article class="other">
+<header><h2>Added by Claude Code</h2></header>
+<div data-type="meta">
+<p>a skill</p>
+<p>with steps</p>
+</div>
+</article>
+<article class="claude">
+<header><h2>Claude</h2></header>
+<div data-type="thinking">
+<p class="label">Thinking</p>
+<p>The <em>last</em> line</p>
+<p>is dropped</p>
+</div>
+<div data-type="assistant">
+<p>Running the tests.</p>
+</div>
+<div data-type="tool-use">
+<p class="name">Grep</p>
+<pre>
+pattern: just test
+head_limit: 5</pre>
+<div data-type="tool-result">
+<pre>
+ok
+passed=4</pre>
+</div>
+</div>
+</article>
+"#
+    }
+}
+
+test "tools in HTML are complete and escaped, with commands after a $ and paths beside the name" {
+    provide { TestHost } {
+        let bash = call("msg_1", M2, "toolu_a", "Bash", r#"{"command":"echo '<b>' && x\nls"}"#)
+        assert shown_html(["--max-lines=1"], "$bash${result("a-3", "toolu_a", r#""</pre><b>\n\u001b[31mred""#)}")? == r#"<article class="claude">
+<header><h2>Claude</h2></header>
+<div data-type="tool-use">
+<pre>
+$ echo &#39;&lt;b&gt;&#39; &amp;&amp; x
+ls</pre>
+<div data-type="tool-result">
+<pre>
+&lt;/pre&gt;&lt;b&gt;
+red</pre>
+</div>
+</div>
+</article>
+"#
+        // A line break straight after `<pre>` isn't shown, so ours keeps the code's own.
+        let write = call("msg_1", M2, "toolu_a", "Write", r#"{"file_path":"/w/<a>.ts","content":"\n\tgo()"}"#)
+        assert shown_html([], write)?.contains("<p class=\"name\">Write <code>/w/&lt;a&gt;.ts</code></p>\n<pre>\n\n\tgo()</pre>\n")
+        assert shown_html([], "${call("msg_1", M2, "toolu_a", "<i>", "{}")}${result("a-3", "toolu_a", "\"\"")}")?.contains("<p class=\"name\">&lt;i&gt;</p>\n<div data-type=\"tool-result\">\n<p class=\"label\">(no output)</p>\n</div>\n")
+    }
+}
+
+test "failed calls, and results without a call, say so in HTML" {
+    provide { TestHost } {
+        let failed = result("a-3", "toolu_a", r#""gone""#).replace("\"type\":\"tool_result\"", "\"type\":\"tool_result\",\"is_error\":true")
+        let bash = call("msg_1", M2, "toolu_a", "Bash", r#"{"command":"ls"}"#)
+        assert shown_html([], "$bash$failed")?.contains("<div data-type=\"tool-use\">\n<p class=\"name failed\">Bash failed</p>\n<pre>\n$ ls</pre>\n<div data-type=\"tool-result\">\n<pre>\ngone</pre>\n</div>\n</div>\n")
+        assert shown_html(["--no-group"], failed)? == "<article class=\"failed\">\n<header><h2>Failed tool result</h2></header>\n<div data-type=\"tool-result\">\n<pre>\ngone</pre>\n</div>\n</article>\n"
+    }
+}
+
+test "short is one line for each block in HTML, cut to the width" {
+    provide { TestHost } {
+        let shown = shown_html(["--show=all=short", "--width=12"], every_type())?
+        for line in [
+            "<div data-type=\"system\">\n<p class=\"short\">You are *te…</p>\n</div>\n",
+            "<div data-type=\"thinking\">\n<p class=\"short\"><span class=\"label\">Thinking</span> The *last* …</p>\n</div>\n",
+            "<div data-type=\"tool-use\">\n<p class=\"short\"><b class=\"name\">Grep</b> pattern: ju…</p>\n<div data-type=\"tool-result\">\n<p class=\"short\">ok passed=4</p>\n</div>\n</div>\n",
+        ] { assert shown.contains(line) }
+        let bash = call("msg_1", M2, "toolu_a", "Bash", r#"{"command":"ls <a>"}"#)
+        assert shown_html(["--show=tools=short"], bash)?.contains("<div data-type=\"tool-use\">\n<p class=\"short\">$ ls &lt;a&gt;</p>\n</div>\n")
+    }
+}
+
+test "several sessions go into one page, each with its title" {
+    provide { TestHost } {
+        let one = human(M1, "2026-12-20T14:02:00.000Z", "one")
+        let two = human(M2, "2026-12-05T09:00:00.000Z", "two").replace(S1, S2).replace("/home/jo/src/app", "/opt/<b>")
+        std.sys.write_text("/one.jsonl", one)?
+        std.sys.write_text("/two.jsonl", two)?
+        let page = ran(["-fhtml", "/one.jsonl", "/two.jsonl"])?.out
+        assert page.contains("\n<title>~/src/app · 20 Dec 2026 · session 11111111 and 1 more</title>\n")
+        assert page.contains("</section>\n<section>\n<h1>/opt/&lt;b&gt; · 5 Dec 2026 · session 22222222</h1>\n")
+        std.sys.Stdio.Capture.feed_text(r#"{"type":"user","message":{"content":"hi"},"origin":{"kind":"human"}}"#)
+        let untitled = ran(["-fhtml"])?.out
+        assert untitled.contains("\n<title>Conversation</title>\n")
+        assert main_of(untitled) == "<section>\n<article class=\"you\">\n<header><h2>You</h2></header>\n<div data-type=\"user\">\n<p>hi</p>\n</div>\n</article>\n</section>\n"
+    }
+}
+
+test "images are the same placeholder in HTML" {
+    provide { TestHost } {
+        let seen = rec("a", "2026-12-20T14:02:00.000Z", "\"type\":\"user\",\"message\":{\"content\":[${image("image/png", 340_200)}]},\"origin\":{\"kind\":\"human\"}")
+        assert shown_html([], seen)?.contains("<div data-type=\"user\">\n<p>[image: PNG, 340KB]</p>\n</div>\n")
+    }
+}
+
+test "a page has its styles inside it, and may load and run nothing" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let page = ran(["-fhtml", "/s.jsonl"])?.out
+        assert page.contains("\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:\">\n")
+        assert page.contains("\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+        assert page.contains("\n<style>\n") && page.contains("\n</style>\n</head>\n")
+        assert page.contains("@media (prefers-color-scheme: dark)")
+        for outside in ["<script", "<link", "<img", "url(", "@import"] { assert !page.contains(outside) }
+    }
+}
+
+test "the styles describe every variable and type that a stylesheet can use" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let page = ran(["-fhtml", "/s.jsonl"])?.out
+        let start = page.find("/*") ?? 0
+        let about = page[start..page.find_from("*/", start) ?? start].clone()
+        for name in ["user", "assistant", "thinking", "tool-use", "tool-result", "system", "meta"] { assert about.contains(name) }
+        // Each variable that's set is described.
+        for line in page.lines() {
+            if line.trim_start().starts_with("--cc-") {
+                let name = line.trim_start()
+                assert about.contains("${name[..name.find(":") ?? 0]} ")
+            }
+        }
+    }
+}
+
+test "--css adds styles after the built-in ones, and can't end them early" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        std.sys.write_text("/my.css", "@import 'x';\n:root { --cc-user: red }\np::after { content: '</STYLE><script>' }\n")?
+        for args in ["-fhtml --css /my.css", "--css=/my.css -o /page.html"] {
+            let r = ran("$args /s.jsonl".split(" "))?
+            assert r.err == ""
+            assert r.code == 0
+            let page = if r.out.is_empty() { std.sys.Fs.read_text("/page.html")? } else { r.out.clone() }
+            // CSS reads `\/` as a plain slash.
+            assert page.contains("\n</style>\n<style>\n@import 'x';\n:root { --cc-user: red }\np::after { content: '<\\/STYLE><script>' }\n</style>\n</head>\n")
+        }
+    }
+}
+
+test "--css needs a stylesheet it can read, and a page to put it in" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        std.sys.write_text("/my.css", "p {}")?
+        std.sys.Fs.write("/binary.css", [0xff, 0xfe])?
+        for (args, message) in [
+            ("--css /my.css", "option '--css' works only with -f html"),
+            ("--css /my.css -f md", "option '--css' works only with -f html"),
+            ("--css /my.css -f terminal -o /page.html", "option '--css' works only with -f html"),
+            ("--css /gone.css -o /page.html", "can't read /gone.css"),
+            ("--css /binary.css -o /page.html", "can't read /binary.css"),
+        ] {
+            let r = ran("$args /s.jsonl".split(" "))?
+            assert r.err == "ccrender: $message\n"
+            assert r.out == ""
+            assert r.code == 2
+        }
+        assert !std.sys.Fs.exists("/page.html")?
+    }
+}
+
+test "with nothing to show, no page is written" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["-fhtml", "--show=all=off", "/s.jsonl"])?
+        assert r.out == ""
+        assert r.code == 1
+    }
+}

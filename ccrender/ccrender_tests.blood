@@ -1282,7 +1282,7 @@ test "--help describes every option and fits one screen" {
         assert r.code == 0
         assert r.err == ""
         assert r.out.starts_with("Usage: ccrender [OPTIONS] [FILE...]\n")
-        for option in ["--show LIST", "--max-lines N", "--no-limit", "--no-group", "--fields LIST", "--width N", "--color WHEN", "-f FORMAT", "-o FILE"] { assert r.out.contains("\n  $option ") }
+        for option in ["--show LIST", "--max-lines N", "--no-limit", "--no-group", "--fields LIST", "--width N", "--color WHEN", "-f FORMAT", "-o FILE", "--css FILE"] { assert r.out.contains("\n  $option ") }
         assert r.out.lines().len() <= 60
     }
 }

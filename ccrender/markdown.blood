@@ -4,16 +4,15 @@ namespace ccrender
 /// is handed back.
 pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
     let before = page.out.len()
-    let d = Drawing { page: move page, source: text.clone(), unquoted: base }
+    let d = Drawing { page: move page, source: Source { text: text.clone() }, unquoted: base }
     md.parse_events(text, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
-            d.keep_definitions(batch.sources[i])
+            d.keep_definitions(batch.sources[i].start)
             d.draw(batch, i, mut inlines)
-            // Lists and quotes are drawn by the blocks inside them.
-            if batch.events[i] is .Para { .. } | .Heading { .. } | .Code { .. } | .Raw { .. } | .Table { .. } { d.seen = batch.sources[i].end }
+            d.source.pass(batch, i)
         }
     }
-    d.keep_definitions(md.Span { start: text.len(), end: text.len() })
+    d.keep_definitions(text.len())
     // Some Markdown shows nothing, such as a lone `#`.
     if d.page.out.len() == before {
         d.page.block()
@@ -24,16 +23,11 @@ pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
 
 priv struct Drawing {
     page: Page,
-    source: str,
-    /// How much of the source has been drawn.
-    seen: u64 = 0,
+    source: Source,
     quotes: u64 = 0,
     /// The style of text outside quotes.
     unquoted: Style,
 }
-
-/// Lines with their tabs expanded.
-pub fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
 
 /// The style of text with no formatting of its own.
 priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.unquoted.dim || d.quotes > 0, ..d.unquoted } }
@@ -42,7 +36,7 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
     match batch.events[i] {
         .Para { text, .. } => {
             d.page.block()
-            d.page.text(phrase(d.indented(batch, text), d.base(), d.page.color, mut inlines))
+            d.page.text(phrase(d.source.indented(batch, text), d.base(), d.page.color, mut inlines))
         }
         .Heading { level, text } => {
             if text.is_empty() { return }
@@ -88,7 +82,7 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
                 }
                 .Next => d.page.next_item(),
             }
-            let bullet = match kind { .Bullet => "-", .Ordered { .. } => d.number(batch.sources[i]) }
+            let bullet = match kind { .Bullet => "-", .Ordered { .. } => d.source.marker(batch.sources[i]) }
             let checkbox = match task { .None => "", .Unchecked => "[ ] ", .Checked => "[x] " }
             d.page.enter("$bullet $checkbox", tight)
         }
@@ -99,55 +93,10 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
     }
 }
 
-/// Draws the link definitions between what has been drawn and `next`, such as `[1]: https://x.dev`.
-/// The parser has no event for them, and they may be all that has the address, or not be meant as
-/// links at all.
-priv fn Drawing.keep_definitions(mut d: Drawing, next: md.Span) {
-    if next.start <= d.seen { return }
-    let skipped = d.source[d.seen..next.start].lines()
-    d.seen = next.start
-    let found = false
-    for line in skipped {
-        // The first can come after a list marker, and the rest after quote marks.
-        let start = if found { 0 } else if line.contains("]:") { line.find("[") ?? 0 } else { continue }
-        while start < line.len() && (line.byte(start) == ' ' || line.byte(start) == '>') { start += 1 }
-        if start == line.len() { continue }
-        if !found { d.page.block() }
-        found = true
-        d.page.text(Styled.of(expand_tabs(line[start..].clone()), d.base()))
-    }
-}
-
-/// An ordered item's marker as it was written, such as `3.` or `3)`. The parser counts up from the
-/// first instead, which would change the numbers in an answer to someone else's list.
-priv fn Drawing.number(d: Drawing, item: md.Span) -> str {
-    let end = item.start
-    while end < item.end && d.source.byte(end) >= '0' && d.source.byte(end) <= '9' { end += 1 }
-    d.source[item.start..std.num.min(end + 1, item.end)].clone()
-}
-
-/// A paragraph with the indentation of its lines, which Markdown ignores but pasted code needs. It's
-/// written as no-break spaces, which the parser leaves alone and [[phrase]] turns back into spaces.
-priv fn Drawing.indented(d: Drawing, batch: md.Batch, text: md.Span) -> str {
-    let first = d.column(batch, text.start)
-    let at = text.start
-    let out = ""
-    for line in std.text.from_utf8_lossy(text.slice(batch.text)).lines() {
-        if at > text.start {
-            out.push("\n")
-            let column = d.column(batch, at)
-            if column > first { out.push("\u{a0}".repeat(column - first)) }
-        }
-        out.push(expand_tabs(line))
-        at += line.len() + 1
-    }
-    out
-}
-
-/// How far into its line of the source an offset into the parser's text is.
-priv fn Drawing.column(d: Drawing, batch: md.Batch, at: u64) -> u64 {
-    let end = batch.source_span(md.Span { start: at, end: at + 1 }).start
-    let start = end
-    while start > 0 && d.source.byte(start - 1) != '\n' { start -= 1 }
-    expand_tabs(d.source[start..end].clone()).str_width()
+/// Draws the link definitions before `end` that haven't been drawn.
+priv fn Drawing.keep_definitions(mut d: Drawing, end: u64) {
+    let lines = d.source.definitions_before(end)
+    if lines.is_empty() { return }
+    d.page.block()
+    for line in lines { d.page.text(Styled.of(line, d.base())) }
 }

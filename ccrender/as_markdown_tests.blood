@@ -61,11 +61,9 @@ test "a format that isn't known, or can't be told from the file's name, exits 2"
     provide { TestHost } {
         std.sys.write_text("/s.jsonl", exchange())?
         for (args, message) in [
-            ("-f xml", "unknown format 'xml': use terminal or md"),
-            ("-f html", "html isn't supported yet: use -f terminal or -f md"),
-            ("-o /page.html", "html isn't supported yet: use -f terminal or -f md"),
-            ("-o /notes.txt", "can't tell the format of /notes.txt from its name: end it in .md, or choose a format with -f"),
-            ("-o /notes", "can't tell the format of /notes from its name: end it in .md, or choose a format with -f"),
+            ("-f xml", "unknown format 'xml': use terminal, md or html"),
+            ("-o /notes.txt", "can't tell the format of /notes.txt from its name: end it in .md or .html, or choose a format with -f"),
+            ("-o /notes", "can't tell the format of /notes from its name: end it in .md or .html, or choose a format with -f"),
         ] {
             let r = ran("$args /s.jsonl".split(" "))?
             assert r.err == "ccrender: $message\n"

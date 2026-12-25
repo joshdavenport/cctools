@@ -71,21 +71,30 @@ pub fn write_excerpt(mut page: Page, text: str, language: str, gutter: Gutter, l
 
 /// Code in colors, if `syntax` knows its language. Its tabs have to be expanded already.
 priv fn highlight(code: str, language: str, base: Style) -> Styled {
-    if language.is_empty() { return Styled.of(code, base) }
     let out = Styled {}
+    each_tone(code, language) { text, tone => out.push(text, tone_style(tone, base)) }
+    out
+}
+
+/// Gives `code` in pieces, with what each is in its language. All of it is plain if `syntax` doesn't
+/// know that.
+pub fn each_tone(code: str, language: str, emit: (str, syntax.Tone) -> ()) {
+    if language.is_empty() {
+        emit(code, .Plain)
+        return
+    }
     let lexer = syntax.start(language)
     let spans: Vec<syntax.Span> = []
     let lines = code.lines()
     for i in 0..lines.len() {
-        if i > 0 { out.push("\n", base) }
+        if i > 0 { emit("\n", .Plain) }
         syntax.lex_line(mut lexer, lines[i], mut spans)
-        for s in spans { out.push(lines[i][s.start..s.end].clone(), tone_style(s.tone, base)) }
+        for s in spans { emit(lines[i][s.start..s.end].clone(), s.tone) }
     }
-    out
 }
 
 /// The first word, as in `rust,ignore` or `js title="a.js"`.
-priv fn language(info: str) -> str {
+pub fn language(info: str) -> str {
     let end = 0
     while end < info.len() && info.byte(end) != ' ' && info.byte(end) != ',' && info.byte(end) != '{' { end += 1 }
     info[..end].clone()

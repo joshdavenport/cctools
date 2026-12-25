@@ -105,12 +105,8 @@ priv fn can_follow_fence(text: str) -> bool {
     true
 }
 
-/// As much of `text` as fits on one line, as code: a cut through Markdown could leave part of it open.
-priv fn short_line(text: str, layout: Layout) -> str {
-    let line = std.text.join(std.text.split_whitespace(text), " ")
-    let end = fitting(line, layout.width)
-    code_span(if end < line.len() { "${line[..end]}…" } else { line })
-}
+/// [[one_line]], as code: a cut through Markdown could leave part of it open.
+priv fn short_line(text: str, layout: Layout) -> str { code_span(one_line(text, layout.width)) }
 
 priv fn quoted(text: str) -> str { std.text.join([if line.is_empty() { ">" } else { "> $line" } for line in text.lines()], "\n") }
 
