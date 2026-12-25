@@ -23,7 +23,7 @@ pub fn write_tool(move page: Page, tool: Tool, layout: Layout) -> Page {
 }
 
 priv fn name_of(tool: Tool) -> Styled {
-    if tool.failed { Styled.of("${tool.name} failed", FAILED) } else { Styled.of(tool.name, TOOL) }
+    Styled.of(tool.title(), if tool.failed { FAILED } else { TOOL })
 }
 
 /// Adds the call's name, with what it's about beside it, or under it if that doesn't fit.
@@ -87,9 +87,9 @@ priv fn write_part(move page: Page, part: Part, layout: Layout) -> Page {
             page.leave()
             page.end_cut(start, layout.limit)
         }
-        .Note(text) => {
+        .Note { .. } => {
             let start = page.start_cut()
-            page.text(Styled.of(text, DIM))
+            page.text(Styled.of(part.words(), DIM))
             page.end_cut(start, layout.limit)
         }
         .Text(text) => write_excerpt(mut page, text, "", .None, layout.limit),

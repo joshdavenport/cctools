@@ -28,8 +28,9 @@ pub enum Part {
     Text(str),
     /// To be formatted.
     Markdown(str),
-    /// What we say about a result, rather than anything that's in it.
-    Note(str),
+    /// What we say about a result, rather than anything that's in it. `names` has the files it's
+    /// about, one to a line, if it's about any.
+    Note { wording: str, names: str = "" },
     /// A shell command.
     Command(str),
     /// `language` is a name or a file extension, `diff` for changes to files, or `""`. The first line
@@ -89,7 +90,8 @@ pub fn Tool.about(t: Tool) -> str {
 /// A part as plain text, for when there's one line to show it in.
 pub fn Part.words(p: Part) -> str {
     match p {
-        .Text(text) | .Markdown(text) | .Note(text) => text.clone(),
+        .Text(text) | .Markdown(text) => text.clone(),
+        .Note { wording, names } => if names.is_empty() { wording.clone() } else { "$wording\n$names" },
         .Command(command) => "$PROMPT$command",
         .Code { text, .. } => text.clone(),
     }
@@ -219,10 +221,10 @@ priv fn Tool.fit_result(mut t: Tool, result: transcript.Block, details: std.json
         .Agent => {
             let status = details.field("status")?.as_str()?
             if status == "async_launched" {
-                t.give_back([.Note("Launched in the background")])
+                t.give_back([.Note { wording: "Launched in the background" }])
             } else if status == "completed" {
                 let answer = agent_answer(details)?
-                t.give_back(if answer.is_empty() { [.Note("Finished")] } else { [.Note("Finished"), .Markdown(answer)] })
+                t.give_back(if answer.is_empty() { [.Note { wording: "Finished" }] } else { [.Note { wording: "Finished" }, .Markdown(answer)] })
             } else {
                 return false
             }
@@ -308,7 +310,7 @@ priv fn file_changes(edits: std.json.Cursor, home: str) -> Vec<Part> fails { std
     let more = edits.u64_or("moreFiles", 0)?
     // Not every file has to be named.
     if more > count { others.push("${if count > 0 { "and " } else { "" }}${more - count} more ${if more - count == 1 { "file" } else { "files" }}") }
-    if !others.is_empty() { parts.push(.Note("Also changed:\n${std.text.join(others, "\n")}")) }
+    if !others.is_empty() { parts.push(.Note { wording: "Also changed:", names: std.text.join(others, "\n") }) }
     parts
 }
 

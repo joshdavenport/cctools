@@ -62,8 +62,8 @@ test "a format that isn't known, or can't be told from the file's name, exits 2"
         std.sys.write_text("/s.jsonl", exchange())?
         for (args, message) in [
             ("-f xml", "unknown format 'xml': use terminal or md"),
-            ("-f html", "html isn't supported yet: use terminal or md"),
-            ("-o /page.html", "html isn't supported yet: use terminal or md"),
+            ("-f html", "html isn't supported yet: use -f terminal or -f md"),
+            ("-o /page.html", "html isn't supported yet: use -f terminal or -f md"),
             ("-o /notes.txt", "can't tell the format of /notes.txt from its name: end it in .md, or choose a format with -f"),
             ("-o /notes", "can't tell the format of /notes from its name: end it in .md, or choose a format with -f"),
         ] {
@@ -147,12 +147,17 @@ test "code that a message leaves open is closed, so it can't take in what follow
             (r#"- a\n  ```\n  b"#, ""),
             (r#"> ```\n> b"#, ""),
             (r#"a\n\n    ```\n    b"#, ""),
+            (r#"a\n\n\t```\n\tb"#, ""),
+            // A fence indented this far is part of the code.
+            (r#"```\na\n    ```"#, "\n```"),
+            (r#"```\na\n\t```"#, "\n```"),
+            (r#"```\na\n   ```"#, ""),
             // Links defined after the code aren't part of it.
             (r#"```\na\n```\n\n[1]: https://x.dev"#, ""),
             (r#"- a\n\n```\nb"#, "\n```"),
         ] {
             let two = "${human(M1, "2026-12-20T14:02:00.000Z", text)}${human(M2, "2026-12-20T14:03:00.000Z", "next")}"
-            assert shown_md([], two)? == "**You**\n\n${text.replace("\\n", "\n")}$end\n\n---\n\n**You**\n\nnext\n"
+            assert shown_md([], two)? == "**You**\n\n${text.replace("\\n", "\n").replace("\\t", "\t")}$end\n\n---\n\n**You**\n\nnext\n"
         }
     }
 }
@@ -318,8 +323,9 @@ test "files that a command changed are named under their diff" {
         let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"make"}"#)
         let changed = detailed("a-2", "toolu_a", r#""""#, r#"{"bashEditDiff":{"changedFiles":["/w/__a__.json"],"moreFiles":3,"files":[]}}"#)
         assert shown_md([], "$run$changed")? == "**Claude**\n\n```console\n$ make\n```\n\n*Also changed:*\n\n```\n/w/__a__.json\nand 2 more files\n```\n"
-        assert shown_md(["--max-lines=2"], "$run$changed")?.ends_with("\n*Also changed:*\n\n```\n/w/__a__.json\n```\n\n*… 1 more line*\n")
-        assert shown_md(["--max-lines=1"], "$run$changed")?.ends_with("\n*Also changed:*\n\n*… 2 more lines*\n")
+        // The limit is for what came from the tool, which our own words aren't.
+        assert shown_md(["--max-lines=1"], "$run$changed")?.ends_with("\n*Also changed:*\n\n```\n/w/__a__.json\n```\n\n*… 1 more line*\n")
+        assert shown_md(["--max-lines=0"], "$run$changed")?.ends_with("\n*Also changed:*\n\n*… 2 more lines*\n")
     }
 }
 

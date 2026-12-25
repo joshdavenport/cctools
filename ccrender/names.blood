@@ -1,6 +1,6 @@
 namespace ccrender
 
-// What titles and name lines say, for each format to lay out.
+// What titles, name lines and tool names say, for each format to lay out.
 
 /// The parts of a session's title. The first is its directory, if that's known.
 pub fn Session.title(s: Session) -> Vec<str> needs { std.sys.Clock } {
@@ -25,6 +25,9 @@ pub fn Author.name(a: Author) -> str {
     }
 }
 
+/// The tool's name, and whether the call failed.
+pub fn Tool.title(t: Tool) -> str { if t.failed { "${t.name} failed" } else { t.name.clone() } }
+
 /// When a message was written, and its ID.
 pub fn Message.origin(m: Message, fields: Fields) -> Vec<str> needs { std.sys.Clock } {
     let parts: Vec<str> = []
@@ -34,7 +37,7 @@ pub fn Message.origin(m: Message, fields: Fields) -> Vec<str> needs { std.sys.Cl
 }
 
 /// The model that wrote a message, and how much it read to do so.
-pub fn Message.cost(m: Message, fields: Fields) -> Vec<str> {
+pub fn Message.model_details(m: Message, fields: Fields) -> Vec<str> {
     let parts: Vec<str> = []
     if fields.model && !m.model.is_empty() { parts.push(m.model.strip_prefix("claude-") ?? m.model.clone()) }
     if fields.context && m.context > 0 { parts.push("${short_count(m.context)} tokens") }

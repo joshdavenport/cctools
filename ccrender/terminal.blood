@@ -1,8 +1,5 @@
 namespace ccrender
 
-/// How the output looks. Markdown has no color, and only its short lines are cut to the width.
-pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64> }
-
 priv const PERSON: Style = Style { bold: true, hue: .Cyan }
 priv const CLAUDE: Style = Style { bold: true, hue: .Magenta }
 priv const OTHER: Style = Style { bold: true }
@@ -48,10 +45,10 @@ priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clo
         .FailedTool => FAILED,
     }
     let origin = m.origin(layout.fields)
-    let cost = m.cost(layout.fields)
+    let model = m.model_details(layout.fields)
     let details = ""
     for d in origin { details.push("  $d") }
-    for d in cost { details.push("  $d") }
+    for d in model { details.push("  $d") }
     if name.len() + details.str_width() <= layout.width {
         out.push(paint(name, style, layout.color))
         write_line(mut out, details, DIM, layout)
@@ -59,7 +56,7 @@ priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clo
     }
     write_line(mut out, name, style, layout)
     write_stacked(mut out, origin, layout)
-    write_stacked(mut out, cost, layout)
+    write_stacked(mut out, model, layout)
 }
 
 /// The details on a line of their own, or on one each if that's too long.

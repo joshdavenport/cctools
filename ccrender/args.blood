@@ -6,7 +6,7 @@ pub struct Options {
     files: Vec<str> = [],
     /// Changes to what is shown by default.
     show: Show = Show {},
-    /// How many rows of a tool's input or output to print.
+    /// How many lines of a tool's input or output to print, counted after any wrapping.
     limit: Option<u64> = .Some(20),
     group: bool = true,
     fields: Fields = Fields {},
@@ -90,7 +90,7 @@ priv fn parse_color(value: str) -> Color fails { options.Usage } {
 priv fn parse_format(value: str) -> Format fails { options.Usage } {
     if value == "terminal" { return .Terminal }
     if value == "md" { return .Markdown }
-    if value == "html" { fail options.Usage { message: "html isn't supported yet: use terminal or md" } }
+    if value == "html" { fail options.Usage { message: "html isn't supported yet: use -f terminal or -f md" } }
     fail options.Usage { message: "unknown format '$value': use terminal or md" }
 }
 

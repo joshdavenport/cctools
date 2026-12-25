@@ -16,13 +16,13 @@ pub fn write_as_markdown(mut out: str, c: Conversation, layout: Layout) needs { 
 
 priv fn write_message(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
     let details = m.origin(layout.fields)
-    details.append_move(m.cost(layout.fields))
+    details.append_move(m.model_details(layout.fields))
     let beside = if details.is_empty() { "" } else { " ${code_span(std.text.join(details, " · "))}" }
     out.push("**${m.author.name()}**$beside\n")
     for b in m.blocks {
         let short = layout.show.is_short(b.kind)
         match b.kind {
-            .User | .Assistant | .System | .Meta => write_paragraph(mut out, if short { short_line(b.text, layout) } else { closed(b.text) }),
+            .User | .Assistant | .System | .Meta => write_paragraph(mut out, if short { short_line(b.text, layout) } else { with_code_closed(b.text) }),
             .Thinking => write_paragraph(mut out, if short { "*Thinking* ${short_line(b.text, layout)}" } else { quoted("*Thinking*\n\n${b.text}") }),
             .ToolUse | .ToolResult => write_call(mut out, b.tool, layout),
         }
@@ -35,7 +35,7 @@ priv fn write_call(mut out: str, tool: Tool, layout: Layout) {
     let about = if short { tool.about() } else { tool.subject.clone() }
     let heading: Vec<str> = []
     // A command stands where a name would.
-    if !tool.name.is_empty() && tool.plain_command().is_none() { heading.push("**${escaped(tool.name)}${if tool.failed { " failed" } else { "" }}**") }
+    if !tool.name.is_empty() && tool.plain_command().is_none() { heading.push("**${escaped(tool.title())}**") }
     if !about.is_empty() { heading.push(if short { short_line(about, layout) } else { code_span(about) }) }
     if !heading.is_empty() { write_paragraph(mut out, std.text.join(heading, " ")) }
     if short {
@@ -72,34 +72,33 @@ priv fn write_back_as_markdown(mut out: str, steps: [Step], layout: Layout) {
 /// Adds the start of a part, up to `limit` lines, with a count of the others if there are any.
 priv fn write_excerpt_as_markdown(mut out: str, part: Part, limit: Option<u64>) {
     let (language, text) = match part {
-        .Text(text) | .Note(text) => ("", text.clone()),
+        .Text(text) => ("", text.clone()),
         .Markdown(text) => ("markdown", text.clone()),
         .Command(command) => ("console", "$PROMPT$command"),
-        .Code { language, text, .. } => (language.clone(), text.clone()),
+        .Code { language, text, first_line } => {
+            if first_line is .Some(n) && n > 1 { write_paragraph(mut out, "*From line $n*") }
+            (language.clone(), text.clone())
+        }
+        .Note { wording, names } => {
+            write_paragraph(mut out, "*$wording*")
+            if names.is_empty() { return }
+            ("", names.clone())
+        }
     }
     let lines = text.lines()
     let kept = std.num.min(limit ?? lines.len(), lines.len())
-    let start = 0u64
-    if kept > 0 {
-        // A note's first line is all our own wording. Names of files can follow it.
-        if part is .Note(_) {
-            write_paragraph(mut out, "*${lines[0]}*")
-            start = 1
-        }
-        if part is .Code { first_line: .Some(n), .. } && n > 1 { write_paragraph(mut out, "*From line $n*") }
-    }
-    if kept > start { write_paragraph(mut out, fenced(std.text.join(lines.slice(start, kept), "\n"), language)) }
+    if kept > 0 { write_paragraph(mut out, fenced(std.text.join(lines.slice(0, kept), "\n"), language)) }
     if kept < lines.len() { write_paragraph(mut out, "*${more(lines.len() - kept).text}*") }
 }
 
 /// `text` in a fence longer than any inside it.
 priv fn fenced(text: str, language: str) -> str {
     let fence = "`".repeat(std.num.max(3, longest_ticks(text) + 1))
-    "$fence${if is_word(language) { language } else { "" }}\n$text\n$fence"
+    "$fence${if can_follow_fence(language) { language } else { "" }}\n$text\n$fence"
 }
 
 /// Whether `text` can follow a fence as its language. A file's extension can be anything.
-priv fn is_word(text: str) -> bool {
+priv fn can_follow_fence(text: str) -> bool {
     for c in text.chars() {
         if c <= ' ' || c == '`' { return false }
     }
@@ -115,7 +114,7 @@ priv fn short_line(text: str, layout: Layout) -> str {
 
 priv fn quoted(text: str) -> str { std.text.join([if line.is_empty() { ">" } else { "> $line" } for line in text.lines()], "\n") }
 
-/// The name of a tool, with nothing in it taken for formatting.
+/// A tool's name, with nothing in it taken for formatting.
 priv fn escaped(name: str) -> str {
     let out = ""
     for c in name.chars() {
@@ -130,7 +129,7 @@ priv fn write_paragraph(mut out: str, text: str) { out.push("\n$text\n") }
 
 /// `text`, which is Markdown, with an end for the code it leaves open, if it does. Otherwise that
 /// would take in the rest of the document.
-priv fn closed(text: str) -> str {
+priv fn with_code_closed(text: str) -> str {
     let last = md.Span { start: 0, end: 0 }
     let depth = 0
     let is_open = false
@@ -152,15 +151,16 @@ priv fn closed(text: str) -> str {
     let lines = text[last.start..last.end].trim_end().lines()
     let fence = fence_of(lines[0])
     if fence.is_empty() { return text.clone() }
-    let end = lines[lines.len() - 1].trim()
-    if lines.len() > 1 && end.starts_with(fence) && fence_of(end) == end { return text.clone() }
+    let end = fence_of(lines[lines.len() - 1])
+    if lines.len() > 1 && end.starts_with(fence) && lines[lines.len() - 1].trim() == end { return text.clone() }
     "$text\n$fence"
 }
 
-/// The fence that a line starts with, or `""`.
+/// The fence that a line starts with, or `""`. One indented by more than 3 columns is code itself.
 priv fn fence_of(line: str) -> str {
-    let start = line.trim_start()
-    if line.len() - start.len() > 3 { return "" }
+    let indented = expand_tabs(line)
+    let start = indented.trim_start()
+    if indented.len() - start.len() > 3 { return "" }
     let end = 0
     while end < start.len() && (start.byte(end) == '`' || start.byte(end) == '~') && start.byte(end) == start.byte(0) { end += 1 }
     if end < 3 { "" } else { start[..end].clone() }

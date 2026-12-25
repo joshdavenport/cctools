@@ -46,7 +46,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         .Markdown => write_as_markdown(mut out, c, layout),
     }
     if o.output is .Some(path) {
-        // With nothing to print, a file from before is worth more than an empty one.
+        // With nothing to print, keep a file that's already there rather than empty it.
         if !out.is_empty() { write_file(path, out)? }
     } else {
         std.sys.Stdio.write_out_or_broken_pipe(out)?
@@ -64,6 +64,9 @@ priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage 
 priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { options.Usage } {
     try { std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => fail options.Usage { message: "can't write $path" } }
 }
+
+/// How the output looks. Markdown has no color, and only its short lines are cut to the width.
+pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64> }
 
 priv fn layout_for(o: Options, move show: Show) -> Layout needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } {
     let color = match o.color {
