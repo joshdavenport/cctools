@@ -15,6 +15,7 @@ pub struct Style {
 }
 
 pub const PLAIN: Style = Style {}
+pub const DIM: Style = Style { dim: true }
 
 /// `text` as the terminal should get it.
 pub fn paint(text: str, style: Style, color: bool) -> str {
@@ -55,6 +56,8 @@ pub fn Styled.push(mut s: Styled, text: str, style: Style) {
         s.runs.push(Run { end, style })
     }
 }
+
+pub fn Styled.append(mut s: Styled, other: Styled) { s.push_part(other, 0, other.text.len()) }
 
 /// Adds the part of `other` between two offsets.
 pub fn Styled.push_part(mut s: Styled, other: Styled, start: u64, end: u64) {

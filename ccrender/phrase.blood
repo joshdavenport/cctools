@@ -88,5 +88,6 @@ priv fn Phrase.count(mut p: Phrase, tag: md.Tag, step: i64) {
     }
 }
 
-/// Text to print, with the no-break spaces that stand for indentation as plain ones.
+/// Text to print. No-break spaces stand for indentation, so they become plain ones, as do any the
+/// writer used.
 priv fn spaced(text: [u8]) -> str { printable(text).replace("\u{a0}", " ") }

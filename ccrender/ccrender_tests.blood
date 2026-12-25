@@ -407,6 +407,7 @@ test "a link defined on a line of its own keeps that line" {
         assert text_rows("60", "[ERROR]: timeout")? == "  [ERROR]: timeout\n"
         assert text_rows("60", r#"See [it][1].\n\n- [b]: /b\n- c\n\n[1]: https://x.dev"#)? == "  See it (https://x.dev).\n\n  - [b]: /b\n  - c\n\n  [1]: https://x.dev\n"
         assert text_rows("60", r#"[ERROR]: timeout\nretrying"#)? == "  [ERROR]: timeout\n\n  retrying\n"
+        assert text_rows("60", r#"> [ERROR]:\n> timeout\n> retrying\n\n[1]:\n  https://x.dev"#)? == "    [ERROR]:\n    timeout\n\n    retrying\n\n  [1]:\n  https://x.dev\n"
     }
 }
 
@@ -432,6 +433,8 @@ test "lists keep their numbers, nesting and checkboxes, with wrapped rows under 
 
   - - deep
 "#
+        // Numbers are the writer's, since they may answer someone else's list.
+        assert text_rows("60", r#"1) yes\n3) no\n7) maybe"#)? == "  1) yes\n  3) no\n  7) maybe\n"
         // Indentation stops at half the width, and the text goes on.
         assert text_rows("12", r#"- a\n  - b\n    - c\n      - d d d d"#)? == "  - a\n    - b\n     - c\n     - d d d\n       d\n"
     }
@@ -461,6 +464,8 @@ test "code keeps its lines and spacing, however long, under its language" {
     provide { TestHost } {
         let text = r#"Run:\n```sh\nls  -l   /a/long/path\n\n\tgo\n```\n1. x\n   ```\n   y\n   ```"#
         assert text_rows("12", text)? == "  Run:\n\n  sh\n    ls  -l   /a/long/path\n\n        go\n\n  1. x\n       y\n"
+        // Tabs count from the start of the code, not of the line it's on.
+        assert text_rows("60", r#"1. a\n   ```\n   \tb\n   \t\tc\n   ```\n\n> ```\n> \td\n> ```"#)? == "  1. a\n           b\n               c\n\n          d\n"
         // Text after an opening fence isn't lost.
         assert text_rows("60", r#"```error: it broke\nhere```"#)? == "  error: it broke\n    here```\n"
     }

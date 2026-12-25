@@ -1,26 +1,24 @@
 namespace ccrender
 
-/// Adds `source`, which is Markdown, formatted. Line breaks stay where the writer put them.
-pub fn write_markdown(mut out: str, source: str, width: u64, color: bool) {
-    let text = std.text.join([expand_tabs(line) for line in source.lines()], "\n")
-    let d = Drawing { page: Page.new(width, color), color, source: text.clone() }
+/// Adds `text`, which is Markdown, formatted. Line breaks stay where the writer put them.
+pub fn write_markdown(mut out: str, text: str, width: u64, color: bool) {
+    let d = Drawing { page: Page.new(width, color), source: text.clone() }
     md.parse_events(text, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
             d.keep_definitions(batch.sources[i])
             d.draw(batch, i, mut inlines)
-            // The others contain more blocks.
+            // Lists and quotes are drawn by the blocks inside them.
             if batch.events[i] is .Para { .. } | .Heading { .. } | .Code { .. } | .Raw { .. } | .Table { .. } { d.seen = batch.sources[i].end }
         }
     }
     d.keep_definitions(md.Span { start: text.len(), end: text.len() })
     // Some Markdown shows nothing, such as a lone `>`.
-    if d.page.out.is_empty() { d.page.text(plain(text)) }
+    if d.page.out.is_empty() { d.page.text(plain(untabbed(text))) }
     out.push(d.page.out)
 }
 
 priv struct Drawing {
     page: Page,
-    color: bool,
     source: str,
     /// How much of the source has been drawn.
     seen: u64 = 0,
@@ -29,9 +27,12 @@ priv struct Drawing {
 
 priv fn plain(text: str) -> Styled {
     let s = Styled {}
-    s.push(text, Style {})
+    s.push(text, PLAIN)
     s
 }
+
+/// Lines with their tabs expanded.
+priv fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
 
 /// The style of text with no formatting of its own.
 priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.quotes > 0 } }
@@ -40,27 +41,27 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
     match batch.events[i] {
         .Para { text, .. } => {
             d.page.block()
-            d.page.text(phrase(d.indented(batch, text), d.base(), d.color, mut inlines))
+            d.page.text(phrase(d.indented(batch, text), d.base(), d.page.color, mut inlines))
         }
         .Heading { level, text } => {
             if text.is_empty() { return }
             d.page.block()
             let styled = Styled {}
-            if !d.color { styled.push("${"#".repeat(level)} ", Style {}) }
-            let content = phrase(text.slice(batch.text), Style { bold: true, underline: level <= 2, ..d.base() }, d.color, mut inlines)
-            styled.push_part(content, 0, content.text.len())
+            if !d.page.color { styled.push("${"#".repeat(level)} ", PLAIN) }
+            let content = phrase(text.slice(batch.text), Style { bold: true, underline: level <= 2, ..d.base() }, d.page.color, mut inlines)
+            styled.append(content)
             d.page.text(styled)
         }
         .Rule => {
             d.page.block()
             let line = Styled {}
-            line.push("─".repeat(d.page.room()), Style { dim: true })
+            line.push("─".repeat(d.page.room()), DIM)
             d.page.row(line)
         }
         // HTML is drawn as text.
         .Raw { text } => {
             d.page.block()
-            d.page.text(plain(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end()))
+            d.page.text(plain(untabbed(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end())))
         }
         .Code { info, text } => {
             d.page.block()
@@ -68,7 +69,7 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
         }
         .Table { text, layout } => {
             d.page.block()
-            let table = Table.read(text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, d.base(), d.color, mut inlines)
+            let table = Table.read(text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, d.base(), d.page.color, mut inlines)
             table.write(mut d.page)
         }
         .Quote { count } => {
@@ -88,7 +89,7 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
                 }
                 .Next => d.page.next_item(),
             }
-            let bullet = match kind { .Bullet => "-", .Ordered { start } => "$start." }
+            let bullet = match kind { .Bullet => "-", .Ordered { .. } => d.number(batch.sources[i]) }
             let checkbox = match task { .None => "", .Unchecked => "[ ] ", .Checked => "[x] " }
             d.page.enter("$bullet $checkbox", tight)
         }
@@ -106,29 +107,39 @@ priv fn Drawing.keep_definitions(mut d: Drawing, next: md.Span) {
     if next.start <= d.seen { return }
     let skipped = d.source[d.seen..next.start].lines()
     d.seen = next.start
-    let first = true
+    let found = false
     for line in skipped {
-        if !line.contains("]:") { continue }
-        if first { d.page.block() }
-        first = false
-        d.page.text(plain(line[line.find("[") ?? 0..].clone()))
+        // The first can come after a list marker, and the rest after quote marks.
+        let start = if found { 0 } else if line.contains("]:") { line.find("[") ?? 0 } else { continue }
+        while start < line.len() && (line.byte(start) == ' ' || line.byte(start) == '>') { start += 1 }
+        if start == line.len() { continue }
+        if !found { d.page.block() }
+        found = true
+        d.page.text(plain(expand_tabs(line[start..].clone())))
     }
+}
+
+/// An ordered item's marker as it was written, such as `3.` or `3)`. The parser counts up from the
+/// first instead, which would change the numbers in an answer to someone else's list.
+priv fn Drawing.number(d: Drawing, item: md.Span) -> str {
+    let end = item.start
+    while end < item.end && d.source.byte(end) >= '0' && d.source.byte(end) <= '9' { end += 1 }
+    d.source[item.start..std.num.min(end + 1, item.end)].clone()
 }
 
 /// A paragraph with the indentation of its lines, which Markdown ignores but pasted code needs. It's
 /// written as no-break spaces, which the parser leaves alone and [[phrase]] turns back into spaces.
 priv fn Drawing.indented(d: Drawing, batch: md.Batch, text: md.Span) -> str {
-    let out = std.text.from_utf8_lossy(text.slice(batch.text))
-    if !out.contains("\n") { return out }
-    let lines = out.lines()
     let first = d.column(batch, text.start)
     let at = text.start
-    out = ""
-    for line in lines {
-        let column = d.column(batch, at)
-        if at > text.start { out.push("\n") }
-        if column > first { out.push("\u{a0}".repeat(column - first)) }
-        out.push(line)
+    let out = ""
+    for line in std.text.from_utf8_lossy(text.slice(batch.text)).lines() {
+        if at > text.start {
+            out.push("\n")
+            let column = d.column(batch, at)
+            if column > first { out.push("\u{a0}".repeat(column - first)) }
+        }
+        out.push(expand_tabs(line))
         at += line.len() + 1
     }
     out
@@ -139,5 +150,5 @@ priv fn Drawing.column(d: Drawing, batch: md.Batch, at: u64) -> u64 {
     let end = batch.source_span(md.Span { start: at, end: at + 1 }).start
     let start = end
     while start > 0 && d.source.byte(start - 1) != '\n' { start -= 1 }
-    end - start
+    expand_tabs(d.source[start..end].clone()).str_width()
 }

@@ -6,7 +6,6 @@ pub struct Layout { width: u64, color: bool, fields: Fields, home: str }
 priv const PERSON: Style = Style { bold: true, hue: .Cyan }
 priv const CLAUDE: Style = Style { bold: true, hue: .Magenta }
 priv const TITLE: Style = Style { bold: true }
-priv const DIM: Style = Style { dim: true }
 
 pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std.sys.Clock } {
     for session in c.sessions {

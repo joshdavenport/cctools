@@ -17,9 +17,14 @@ pub struct Page {
     priv gap: bool = false,
 }
 
-/// What something nested returns to when it ends.
+/// Something nested: a list item, a quote or code.
 @derive(Copy)
-priv struct Level { indent: u64, tight: bool }
+priv struct Level {
+    /// The indentation to return to when it ends.
+    indent: u64,
+    /// Whether its blocks have no blank lines between them.
+    tight: bool,
+}
 
 /// The indentation of everything a message says.
 priv const INDENT: u64 = 2
@@ -29,10 +34,11 @@ pub fn Page.new(width: u64, color: bool) -> Page { Page { width, color, indent: 
 /// The columns left for text.
 pub fn Page.room(p: Page) -> u64 { if p.width > p.indent { p.width - p.indent } else { 1 } }
 
+priv fn Page.is_tight(p: Page) -> bool { !p.levels.is_empty() && p.levels[p.levels.len() - 1].tight }
+
 /// Starts a block. The ones in a tight list have no blank lines between them.
 pub fn Page.block(mut p: Page) {
-    let n = p.levels.len()
-    if !p.fresh && !(n > 0 && p.levels[n - 1].tight) { p.gap = true }
+    if !p.fresh && !p.is_tight() { p.gap = true }
     p.fresh = false
 }
 
@@ -56,14 +62,13 @@ pub fn Page.leave(mut p: Page) {
     p.fresh = false
 }
 
-/// Ends an item of a list, leaving the list itself open for [[Page.next_item]] or [[Page.leave]].
-/// The marker of an empty one still gets a row.
+/// Prints the marker of a list item that turned out to be empty. The item stays open, for
+/// [[Page.next_item]] or [[Page.leave]].
 pub fn Page.end_item(mut p: Page) { if p.marked { p.row(Styled {}) } }
 
-/// Leaves the item before, and starts another. Tells whether the list is tight.
+/// Leaves a list item for the next one, which the caller enters. Tells whether the list is tight.
 pub fn Page.next_item(mut p: Page) -> bool {
-    let n = p.levels.len()
-    let tight = n > 0 && p.levels[n - 1].tight
+    let tight = p.is_tight()
     p.leave()
     if !tight { p.gap = true }
     tight

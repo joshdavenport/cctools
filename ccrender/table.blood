@@ -2,9 +2,9 @@ namespace ccrender
 
 /// A table, with its cells formatted.
 pub struct Table {
-    heads: Vec<Styled>,
-    aligns: Vec<md.Align>,
-    rows: Vec<Vec<Styled>> = [],
+    priv heads: Vec<Styled>,
+    priv aligns: Vec<md.Align>,
+    priv rows: Vec<Vec<Styled>> = [],
 }
 
 /// The space between columns.
@@ -24,8 +24,7 @@ pub fn Table.read(text: [u8], columns: [md.TableColumn], body: u64, base: Style,
         let line = text[at..end]
         at = end + 1
         md.split_table_row(line, mut cells)
-        let row: Vec<Styled> = []
-        for c in cells { row.push(phrase_cell(c.slice(line), base, color, mut inlines)) }
+        let row = [phrase_cell(c.slice(line), base, color, mut inlines) for c in cells]
         // Cells past the last heading are kept: a stray `|` in the text makes them.
         while t.heads.len() < row.len() {
             t.heads.push(Styled {})
@@ -48,16 +47,16 @@ priv fn Table.fit(t: Table, room: u64) -> Option<Vec<u64>> {
     let least: Vec<u64> = []
     let full: Vec<u64> = []
     for i in 0..t.heads.len() {
-        let (a, b) = extent(t.heads[i].text)
+        let (word, line) = extent(t.heads[i].text)
         for row in t.rows {
             if i < row.len() {
-                let (c, d) = extent(row[i].text)
-                a = std.num.max(a, c)
-                b = std.num.max(b, d)
+                let (w, l) = extent(row[i].text)
+                word = std.num.max(word, w)
+                line = std.num.max(line, l)
             }
         }
-        least.push(a)
-        full.push(b)
+        least.push(word)
+        full.push(line)
     }
     let most = room
     loop {
@@ -78,7 +77,7 @@ priv fn Table.write_columns(t: Table, mut page: Page, widths: [u64]) {
     let rule = Styled {}
     for i in 0..widths.len() {
         if i > 0 { rule.push(" ".repeat(GUTTER), PLAIN) }
-        rule.push("─".repeat(widths[i]), Style { dim: true })
+        rule.push("─".repeat(widths[i]), DIM)
     }
     page.row(rule)
     // Blank lines keep the rows apart if any has more than one line.
@@ -131,10 +130,10 @@ priv fn Table.write_list(t: Table, mut page: Page) {
             if cell.text.is_empty() { continue }
             let line = Styled {}
             if !t.heads[i].text.is_empty() {
-                line.push_part(t.heads[i], 0, t.heads[i].text.len())
+                line.append(t.heads[i])
                 line.push(": ", PLAIN)
             }
-            line.push_part(cell, 0, cell.text.len())
+            line.append(cell)
             page.text(line)
         }
     }
