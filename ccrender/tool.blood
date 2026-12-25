@@ -22,16 +22,6 @@ pub fn write_tool(move page: Page, tool: Tool, layout: Layout) -> Page {
     page
 }
 
-/// The command that stands in for the call's name, if it has one. A failed call needs its name, to
-/// say so.
-priv fn Tool.plain_command(t: Tool) -> Option<str> {
-    if t.failed { return .None }
-    for step in t.steps {
-        if step.given is .Some(.Command(command)) { return .Some(command.clone()) }
-    }
-    .None
-}
-
 priv fn name_of(tool: Tool) -> Styled {
     if tool.failed { Styled.of("${tool.name} failed", FAILED) } else { Styled.of(tool.name, TOOL) }
 }
@@ -56,11 +46,7 @@ priv fn write_short_call(mut page: Page, tool: Tool) {
         page.one_row(Styled.of(PROMPT, TOOL), command, PLAIN)
         return
     }
-    let words: Vec<str> = []
-    for step in tool.steps {
-        if step.given is .Some(part) { words.push(part.words()) }
-    }
-    let about = if tool.subject.is_empty() { std.text.join(words, " ") } else { tool.subject.clone() }
+    let about = tool.about()
     let start = name_of(tool)
     if !about.is_empty() { start.push("  ", PLAIN) }
     page.one_row(move start, about, PLAIN)
@@ -86,19 +72,10 @@ priv fn write_back(move page: Page, steps: [Step], failed: bool, layout: Layout)
             page = write_part(move page, part, layout)
         }
     }
-    if has_result && is_empty { words.push("(no output)") }
+    if has_result && is_empty { words.push(NO_OUTPUT.clone()) }
     if !words.is_empty() { page.one_row(Styled {}, std.text.join(words, " "), PLAIN) }
     page.leave()
     page
-}
-
-/// A part as plain text, for when there's one line to show it in.
-priv fn Part.words(p: Part) -> str {
-    match p {
-        .Text(text) | .Markdown(text) | .Note(text) => text.clone(),
-        .Command(command) => "$PROMPT$command",
-        .Code { text, .. } => text.clone(),
-    }
 }
 
 priv fn write_part(move page: Page, part: Part, layout: Layout) -> Page {

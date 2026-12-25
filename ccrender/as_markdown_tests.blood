@@ -1,0 +1,523 @@
+namespace ccrender
+
+// The Markdown format, through the command line as in ccrender_tests.blood.
+
+const EXCHANGE_MD: str = r#"`~/src/app · 20 Dec 2026 · session 11111111`
+
+**You** `14:02 · 3f9a1c2e`
+
+fix the "parser"
+
+please
+
+---
+
+**Claude** `14:03 · b01d77aa · opus-5-6 · 212k tokens`
+
+The parser drops the last line.
+"#
+
+test "-f md prints messages as they were written, each under a bold name and after a rule" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["-f", "md", "/s.jsonl"])?
+        assert r.err == ""
+        assert r.out == EXCHANGE_MD
+        assert r.code == 0
+    }
+}
+
+test "-o writes to a file, in the format of its extension unless -f is given" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        for args in ["-o /notes.md", "-o/notes.md -fmd", "-f md -o /notes"] {
+            let r = ran("$args /s.jsonl".split(" "))?
+            assert r.err == ""
+            assert r.out == ""
+            assert r.code == 0
+        }
+        assert std.sys.Fs.read_text("/notes.md")? == EXCHANGE_MD
+        assert std.sys.Fs.read_text("/notes")? == EXCHANGE_MD
+        assert ran(["-f", "terminal", "-o", "/notes.md", "--width=60", "/s.jsonl"])?.code == 0
+        assert std.sys.Fs.read_text("/notes.md")? == EXCHANGE
+        assert ran(["-f", "terminal", "--width=60", "/s.jsonl"])?.out == EXCHANGE
+    }
+}
+
+test "a terminal doesn't make a file colored, but --color always does" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        std.sys.Stdio.Capture.set_tty(true)
+        let _ = ran(["-f", "terminal", "-o", "/notes", "--width=60", "/s.jsonl"])?
+        assert std.sys.Fs.read_text("/notes")? == EXCHANGE
+        let _ = ran(["-f", "terminal", "-o", "/notes", "--color=always", "/s.jsonl"])?
+        assert std.sys.Fs.read_text("/notes")?.contains("\x1b[1;36mYou\x1b[0m")
+        // Markdown has nowhere to put it.
+        assert ran(["-f", "md", "--color=always", "/s.jsonl"])?.out == EXCHANGE_MD
+    }
+}
+
+test "a format that isn't known, or can't be told from the file's name, exits 2" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        for (args, message) in [
+            ("-f xml", "unknown format 'xml': use terminal or md"),
+            ("-f html", "html isn't supported yet: use terminal or md"),
+            ("-o /page.html", "html isn't supported yet: use terminal or md"),
+            ("-o /notes.txt", "can't tell the format of /notes.txt from its name: end it in .md, or choose a format with -f"),
+            ("-o /notes", "can't tell the format of /notes from its name: end it in .md, or choose a format with -f"),
+        ] {
+            let r = ran("$args /s.jsonl".split(" "))?
+            assert r.err == "ccrender: $message\n"
+            assert r.out == ""
+            assert r.code == 2
+        }
+        assert !std.sys.Fs.exists("/notes.txt")?
+        assert ran(["-o"])?.err == "ccrender: option '-o' needs a value\n"
+    }
+}
+
+test "a file that can't be written is named, and exits 2" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["-o", "/gone/notes.md", "/s.jsonl"])?
+        assert r.err == "ccrender: can't write /gone/notes.md\n"
+        assert r.out == ""
+        assert r.code == 2
+    }
+}
+
+test "with nothing to print, a file from before is left alone" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        std.sys.write_text("/notes.md", "mine")?
+        assert ran(["--show=all=off", "-o", "/notes.md", "/s.jsonl"])?.code == 1
+        assert std.sys.Fs.read_text("/notes.md")? == "mine"
+        // What could be read is still written.
+        assert ran(["-o", "/notes.md", "/gone.jsonl", "/s.jsonl"])?.code == 2
+        assert std.sys.Fs.read_text("/notes.md")? == EXCHANGE_MD
+    }
+}
+
+/// What `args` print as Markdown with bare names, after the title.
+fn shown_md(args: Vec<str>, input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let all: Vec<str> = ["-f", "md"]
+    for a in args { all.push(a.clone()) }
+    shown(all, input)?
+}
+
+test "each session has a title, and its first message comes after a rule like any other" {
+    provide { TestHost } {
+        let one = human(M1, "2026-12-20T14:02:00.000Z", "one")
+        let two = human(M2, "2026-12-05T09:00:00.000Z", "two").replace(S1, S2).replace("/home/jo/src/app", "/opt/`tool`")
+        std.sys.Stdio.Capture.feed_text("$one$two")
+        assert ran(["-fmd", "--fields=id"])?.out == r#"`~/src/app · 20 Dec 2026 · session 11111111`
+
+**You** `3f9a1c2e`
+
+one
+
+---
+
+``/opt/`tool` · 5 Dec 2026 · session 22222222``
+
+**You** `b01d77aa`
+
+two
+"#
+    }
+}
+
+test "headings, lists and code in a message stay as they were written" {
+    provide { TestHost } {
+        let text = r#"# Plan\n\nIt's *one* of:\n\n* a\n\t+ b\n\n```ts\n# not a heading\n```\n\nSetext\n---\n<b>x</b>"#
+        assert shown_md([], human(M1, "2026-12-20T14:02:00.000Z", text))? == "**You**\n\n${text.replace("\\n", "\n").replace("\\t", "\t")}\n"
+    }
+}
+
+test "code that a message leaves open is closed, so it can't take in what follows" {
+    provide { TestHost } {
+        for (text, end) in [
+            (r#"See:\n```ts\nlet a"#, "\n```"),
+            (r#"~~~~\n~~~\n```"#, "\n~~~~"),
+            (r#"```"#, "\n```"),
+            (r#"```ts\nlet a\n```"#, ""),
+            (r#"```ts\nlet a\n`````"#, ""),
+            // These end with the list or quote they're in.
+            (r#"- a\n  ```\n  b"#, ""),
+            (r#"> ```\n> b"#, ""),
+            (r#"a\n\n    ```\n    b"#, ""),
+            // Links defined after the code aren't part of it.
+            (r#"```\na\n```\n\n[1]: https://x.dev"#, ""),
+            (r#"- a\n\n```\nb"#, "\n```"),
+        ] {
+            let two = "${human(M1, "2026-12-20T14:02:00.000Z", text)}${human(M2, "2026-12-20T14:03:00.000Z", "next")}"
+            assert shown_md([], two)? == "**You**\n\n${text.replace("\\n", "\n")}$end\n\n---\n\n**You**\n\nnext\n"
+        }
+    }
+}
+
+test "every type has a Markdown form, with thinking quoted and tools in fenced blocks" {
+    provide { TestHost } {
+        assert shown_md([], every_type())? == r#"**System prompt**
+
+You are *terse*.
+
+Be kind.
+
+---
+
+**You**
+
+fix the parser
+
+---
+
+**Added by Claude Code**
+
+a skill
+
+with steps
+
+---
+
+**Claude**
+
+> *Thinking*
+>
+> The *last* line
+>
+> is dropped
+
+Running the tests.
+
+**Grep**
+
+```
+pattern: just test
+head_limit: 5
+```
+
+```
+ok
+passed=4
+```
+"#
+    }
+}
+
+/// [[every_layout]] as Markdown, without the name of each message.
+fn layouts_md(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    shown_md(args, every_layout())?.replace("**Claude**\n\n", "")
+}
+
+test "every tool's layout has a Markdown form, and code names its language" {
+    provide { TestHost } {
+        assert layouts_md([])? == r#"```console
+$ one
+two
+three
+```
+
+```
+1
+2
+3
+```
+
+```diff
+--- /a
++++ /a
+@@ -1,2 +1,1 @@
+-a
+-b
++c
+```
+
+---
+
+**Edit** `/a`
+
+```diff
+@@ -1,2 +1,1 @@
+-a
+-b
++c
+```
+
+---
+
+**Write** `/a`
+
+```
+1
+2
+3
+```
+
+---
+
+**Read** `/a`
+
+```
+1
+2
+3
+```
+
+---
+
+**Agent** `Look`
+
+```markdown
+1
+2
+3
+```
+
+*Finished*
+
+```markdown
+1
+2
+3
+```
+
+---
+
+**AskUserQuestion**
+
+```
+1
+2
+3
+```
+
+```
+4
+5
+6
+```
+"#
+        let write = call("msg_1", "a-1", "toolu_a", "Write", r#"{"file_path":"/w/my_a.ts","content":"\n\tgo()\n"}"#)
+        assert shown_md([], write)? == "**Claude**\n\n**Write** `/w/my_a.ts`\n\n```ts\n\n\tgo()\n```\n"
+        // An extension can be anything, and this one would end the fence's line early.
+        assert shown_md([], write.replace("a.ts", "a.`x y"))? == "**Claude**\n\n**Write** ``/w/my_a.`x y``\n\n```\n\n\tgo()\n```\n"
+    }
+}
+
+test "a Read of part of a file says which line it starts from" {
+    provide { TestHost } {
+        let read = call("msg_1", "a-1", "toolu_a", "Read", r#"{"file_path":"/w/a.ts","offset":8}"#)
+        assert shown_md([], "$read${result("a-2", "toolu_a", r#""8\tlet a\n9\tlet b""#)}")? == "**Claude**\n\n**Read** `/w/a.ts`\n\n*From line 8*\n\n```ts\nlet a\nlet b\n```\n"
+    }
+}
+
+test "files that a command changed are named under their diff" {
+    provide { TestHost } {
+        let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"make"}"#)
+        let changed = detailed("a-2", "toolu_a", r#""""#, r#"{"bashEditDiff":{"changedFiles":["/w/__a__.json"],"moreFiles":3,"files":[]}}"#)
+        assert shown_md([], "$run$changed")? == "**Claude**\n\n```console\n$ make\n```\n\n*Also changed:*\n\n```\n/w/__a__.json\nand 2 more files\n```\n"
+        assert shown_md(["--max-lines=2"], "$run$changed")?.ends_with("\n*Also changed:*\n\n```\n/w/__a__.json\n```\n\n*… 1 more line*\n")
+        assert shown_md(["--max-lines=1"], "$run$changed")?.ends_with("\n*Also changed:*\n\n*… 2 more lines*\n")
+    }
+}
+
+test "a fence is longer than any in what it holds" {
+    provide { TestHost } {
+        let write = call("msg_1", "a-1", "toolu_a", "Write", r#"{"file_path":"/a.md","content":"```ts\nx\n```\n\n````"}"#)
+        assert shown_md([], write)? == "**Claude**\n\n**Write** `/a.md`\n\n`````md\n```ts\nx\n```\n\n````\n`````\n"
+        // One that the limit hides doesn't count.
+        assert shown_md(["--max-lines=3"], write)? == "**Claude**\n\n**Write** `/a.md`\n\n````md\n```ts\nx\n```\n````\n\n*… 2 more lines*\n"
+    }
+}
+
+test "tool content in Markdown is cut at the limit, with a count of what's hidden" {
+    provide { TestHost } {
+        assert layouts_md(["--max-lines=1"])? == r#"```console
+$ one
+```
+
+*… 2 more lines*
+
+```
+1
+```
+
+*… 2 more lines*
+
+```diff
+--- /a
+```
+
+*… 5 more lines*
+
+---
+
+**Edit** `/a`
+
+```diff
+@@ -1,2 +1,1 @@
+```
+
+*… 3 more lines*
+
+---
+
+**Write** `/a`
+
+```
+1
+```
+
+*… 2 more lines*
+
+---
+
+**Read** `/a`
+
+```
+1
+```
+
+*… 2 more lines*
+
+---
+
+**Agent** `Look`
+
+```markdown
+1
+```
+
+*… 2 more lines*
+
+*Finished*
+
+```markdown
+1
+```
+
+*… 2 more lines*
+
+---
+
+**AskUserQuestion**
+
+```
+1
+```
+
+*… 2 more lines*
+
+```
+4
+```
+
+*… 2 more lines*
+"#
+        assert layouts_md(["--max-lines=0"])?.starts_with("*… 3 more lines*\n\n*… 3 more lines*\n\n*… 6 more lines*\n\n---\n")
+        let output = result("a-1", "toolu_a", "\"${numbered(260)}\"")
+        assert shown_md([], output)?.ends_with("\n20\n```\n\n*… 240 more lines*\n")
+        assert shown_md(["--no-limit"], output)?.ends_with("\n259\n260\n```\n")
+        // However long a line is, it's one.
+        assert shown_md(["--max-lines=1"], result("a-1", "toolu_a", "\"${"x".repeat(500)}\""))? == "**Tool result**\n\n```\n${"x".repeat(500)}\n```\n"
+        // Nothing else is ever cut.
+        assert shown_md(["--max-lines=1"], human(M1, "2026-12-20T14:02:00.000Z", numbered(60)))?.ends_with("\n59\n60\n")
+    }
+}
+
+test "short is one line of code for each block in Markdown" {
+    provide { TestHost } {
+        assert shown_md(["--show=all=short"], every_type())? == r#"**System prompt**
+
+`You are *terse*.`
+
+`Be kind.`
+
+---
+
+**You**
+
+`fix the parser`
+
+---
+
+**Added by Claude Code**
+
+`a skill with steps`
+
+---
+
+**Claude**
+
+*Thinking* `The *last* line is dropped`
+
+`Running the tests.`
+
+**Grep** `pattern: just test head_limit: 5`
+
+`ok passed=4`
+"#
+        assert layouts_md(["--show=tools=short"])?.starts_with(r#"`$ one two three`
+
+`1 2 3 --- /a +++ /a @@ -1,2 +1,1 @@ -a -b +c`
+
+---
+
+**Edit** `/a`
+
+---
+"#)
+        // They are cut to 100 columns, or to --width.
+        let long = human(M1, "2026-12-20T14:02:00.000Z", "x".repeat(101))
+        std.sys.Stdio.Capture.feed_text(long)
+        assert ran(["-fmd", "--show=user=short"])?.out.ends_with("\n`${"x".repeat(99)}…`\n")
+        assert shown_md(["--show=user=short", "--width=10"], long)? == "**You**\n\n`xxxxxxxxx…`\n"
+    }
+}
+
+test "failed calls, and results with no text, say so in Markdown" {
+    provide { TestHost } {
+        let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"ls"}"#)
+        assert shown_md([], "$run${failure("a-2", "toolu_a", r#""Exit code 1""#)}")? == "**Claude**\n\n**Bash failed**\n\n```console\n$ ls\n```\n\n```\nExit code 1\n```\n"
+        assert shown_md(["--show=tools=short"], "$run${failure("a-2", "toolu_a", r#""Exit code 1""#)}")? == "**Claude**\n\n**Bash failed** `$ ls`\n\n`Exit code 1`\n"
+        assert shown_md([], failure("a-2", "toolu_a", r#""gone""#))? == "**Failed tool result**\n\n```\ngone\n```\n"
+        for args in ["--show=all", "--show=tool-result=short"] {
+            assert shown_md([args.clone()], "$run${result("a-2", "toolu_a", r#""""#)}")? == "**Claude**\n\n```console\n$ ls\n```\n\n*(no output)*\n"
+        }
+    }
+}
+
+test "--no-group prints each line by itself in Markdown" {
+    provide { TestHost } {
+        let text = "${said("msg_1", "a-1", "2026-12-20T14:03:00.000Z", "Looking.")}${call("msg_1", "a-2", "toolu_a", "Glob", "{}")}${result("a-3", "toolu_a", r#""ok""#)}"
+        assert shown_md(["--no-group"], text)? == "**Claude**\n\nLooking.\n\n---\n\n**Claude**\n\n**Glob**\n\n---\n\n**Tool result**\n\n```\nok\n```\n"
+        assert shown_md([], text)? == "**Claude**\n\nLooking.\n\n**Glob**\n\n```\nok\n```\n"
+    }
+}
+
+test "images are the same placeholder in Markdown" {
+    provide { TestHost } {
+        let seen = rec("a", "2026-12-20T14:02:00.000Z", "\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"look\"},${image("image/png", 340_200)}]},\"origin\":{\"kind\":\"human\"}")
+        assert shown_md([], seen)? == "**You**\n\nlook\n\n[image: PNG, 340KB]\n"
+        assert shown_md([], result("a-1", "toolu_a", "[${image("image/webp", 30)}]"))? == "**Tool result**\n\n```\n[image: WEBP, 30B]\n```\n"
+    }
+}
+
+test "nothing in a transcript can control a terminal, or pass for our own Markdown" {
+    provide { TestHost } {
+        let hostile = r#"\u001b[31m\u001b]0;x\u0007\u009b2J\b"#
+        let text = "${human(M1, "2026-12-20T14:02:00.000Z", "a${hostile}b")}${call("msg_1", M2, "toolu_a", "x*$hostile](y)", "{\"q\":\"a${hostile}b\"}")}${result("a-3", "toolu_a", "\"a${hostile}b\"")}"
+        assert shown_md(["--color=always"], text)? == "**You**\n\nab\n\n---\n\n**Claude**\n\n**x\\*\\]\\(y\\)**\n\n```\nq: ab\n```\n\n```\nab\n```\n"
+        // A name with underscores needs no escaping.
+        assert shown_md([], call("msg_1", M2, "toolu_a", "mcp__docs__search-all", "{}"))? == "**Claude**\n\n**mcp__docs__search-all**\n"
+    }
+}
+
+test "a record that names no session has no title in Markdown" {
+    provide { TestHost } {
+        std.sys.Stdio.Capture.feed_text(r#"{"type":"user","message":{"content":"hi"},"origin":{"kind":"human"}}"#)
+        assert ran(["-fmd"])?.out == "**You**\n\nhi\n"
+    }
+}

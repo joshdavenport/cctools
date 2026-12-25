@@ -41,6 +41,9 @@ pub enum Part {
 @derive(Copy, Eq)
 priv enum KnownTool { Other, Bash, Edit, Write, Read, Agent, AskUserQuestion }
 
+/// What stands for a result that says nothing.
+pub const NO_OUTPUT: str = "(no output)"
+
 pub fn read_call(call: transcript.Block, home: str) -> Tool fails { std.json.Bad } {
     let name = call.tool()?
     let fitted = try { fit_call(name, call.input()?, home)? } catch { std.json.Bad { .. } => .None }
@@ -61,6 +64,35 @@ pub fn Tool.has_back(t: Tool) -> bool {
         if step.back.is_some() { return true }
     }
     false
+}
+
+/// The command that stands in for the call's name, if it has one. A failed call needs its name, to
+/// say so.
+pub fn Tool.plain_command(t: Tool) -> Option<str> {
+    if t.failed { return .None }
+    for step in t.steps {
+        if step.given is .Some(.Command(command)) { return .Some(command.clone()) }
+    }
+    .None
+}
+
+/// What the call is about, for when there's one line to show it in.
+pub fn Tool.about(t: Tool) -> str {
+    if !t.subject.is_empty() { return t.subject.clone() }
+    let words: Vec<str> = []
+    for step in t.steps {
+        if step.given is .Some(part) { words.push(part.words()) }
+    }
+    std.text.join(words, " ")
+}
+
+/// A part as plain text, for when there's one line to show it in.
+pub fn Part.words(p: Part) -> str {
+    match p {
+        .Text(text) | .Markdown(text) | .Note(text) => text.clone(),
+        .Command(command) => "$PROMPT$command",
+        .Code { text, .. } => text.clone(),
+    }
 }
 
 /// Puts a result under its call. `record` is the one the result is in. If the call is `cut_short`,

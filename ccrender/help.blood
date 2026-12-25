@@ -19,6 +19,9 @@ without its call. A result otherwise goes under its call, with a │ beside it. 
 its tool's name, or with $ for a shell command that didn't fail. Edits, and changes that a command
 made to files, are shown as diffs. What Edit and Write give back is left out if it adds nothing.
 
+Markdown output has the same content, ready to paste. Messages stay as they were written, with a
+rule between them, and what tools were given and gave back is in fenced blocks.
+
 Options:
   --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
                      TYPE=short for one line, TYPE=off for none. Types not named keep their
@@ -26,18 +29,23 @@ Options:
                      user, assistant, thinking, tool-use, tool-result, system,
                      meta (text that Claude Code added), tools (tool-use,tool-result), all
   --max-lines N    Lines to print of each tool call's input, of its output, and of the changes it
-                     made to files, counted after wrapping. Default: 20. Other types are only
-                     cut by TYPE=short
+                     made to files, counted after wrapping, which Markdown doesn't do. Default: 20.
+                     Other types are only cut by TYPE=short
   --no-limit       Print all of what --max-lines would cut
   --no-group       Print each transcript record by itself, without joining the parts of a reply
                      or putting results under their calls
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;
                      or none. Default: all of them
-  --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100
+  --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100.
+                     Markdown isn't wrapped, but TYPE=short is cut to this. Its default is 100
   --color WHEN     auto, always or never. Default: auto, which colors only a terminal, and
-                     only if NO_COLOR isn't set
+                     only if NO_COLOR isn't set. Markdown never has any
+  -f FORMAT        terminal or md (Markdown). Default: what the name after -o ends in, or terminal
+  -o FILE          Write to FILE instead of printing, replacing what's in it. A name ending in .md
+                     means -f md, and any other needs -f. Nothing is written if there's nothing
+                     to print
 
-Exit status: 0 if anything was printed, 1 if there was nothing to print, 2 on an error.
+Exit status: 0 if anything was printed or written, 1 if there was nothing to, 2 on an error.
 
 Examples:
   ccgrep --json -i 'rate limit' | ccrender           Read what a search found
@@ -45,5 +53,6 @@ Examples:
   ccrender --show tools=short session.jsonl          Add one line for each tool call and result
   ccrender --show all=off,system session.jsonl       Read only the system prompt
   ccgrep -lw 'test|lint' | xargs ccrender            Read every session that matches
+  ccrender -o notes.md session.jsonl                 Save a session as Markdown
   ccrender --color always session.jsonl | less -R    Page through a session in color
 "#
