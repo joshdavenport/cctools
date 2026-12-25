@@ -7,8 +7,16 @@ pub struct Conversation {
     priv replies: Map<str, u64> = Map.new<str, u64>(),
 }
 
-/// A run of messages from one session. The details are those of its first message.
-pub struct Session { id: str, directory: str, ts: str, messages: Vec<Message> = [] }
+/// A run of messages from one session, or from one of its subagents. The details are those of its
+/// first message.
+pub struct Session {
+    id: str,
+    /// `""` for the session's own messages.
+    subagent: str,
+    directory: str,
+    ts: str,
+    messages: Vec<Message> = [],
+}
 
 @derive(Copy, Eq)
 pub enum Author {
@@ -95,10 +103,18 @@ priv fn message_of(record: transcript.Record) -> Option<Message> fails { std.jso
     })
 }
 
+/// Whether a message belongs with the last session's. One that names no session does.
+priv fn Conversation.continues(c: Conversation, session: str, subagent: str) -> bool {
+    if c.sessions.is_empty() { return false }
+    let last = c.sessions[c.sessions.len() - 1]
+    session.is_empty() || (session == last.id && subagent == last.subagent)
+}
+
 priv fn Conversation.push(mut c: Conversation, record: transcript.Record, move m: Message) {
     let session = clean_line(record.session() ?? "")
-    if c.sessions.is_empty() || (!session.is_empty() && session != c.sessions[c.sessions.len() - 1].id) {
-        c.sessions.push(Session { id: session, directory: clean_line(record.directory() ?? ""), ts: m.ts.clone() })
+    let subagent = clean_line(record.subagent() ?? "")
+    if !c.continues(session, subagent) {
+        c.sessions.push(Session { id: session, subagent, directory: clean_line(record.directory() ?? ""), ts: m.ts.clone() })
         c.replies.clear()
     }
     let last = c.sessions.len() - 1

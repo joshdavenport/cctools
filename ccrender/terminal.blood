@@ -30,6 +30,7 @@ priv fn write_title(mut out: str, s: Session, layout: Layout) needs { std.sys.Cl
     // A space pads days below 10.
     if !s.ts.is_empty() { parts.push(transcript.local_time(s.ts, "%e %b %Y").trim_start()) }
     if !s.id.is_empty() { parts.push("session ${transcript.short_id(s.id)}") }
+    if !s.subagent.is_empty() { parts.push("subagent ${s.subagent[..s.subagent.floor_char_boundary(8)]}") }
     let whole = "━━ ${std.text.join(parts, " · ")}"
     if whole.str_width() <= layout.width || parts.len() < 2 {
         write_bar(mut out, whole, layout)

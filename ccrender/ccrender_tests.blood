@@ -128,6 +128,40 @@ You  14:08  c0ffee00
     }
 }
 
+test "each subagent has a title bar, though it shares its session's ID" {
+    provide { TestHost } {
+        let agent = "a1b2c3d4e5f600001"
+        let asked = human(M2, "2026-12-20T14:03:00.000Z", "look into it").replace("\"isSidechain\":false", "\"isSidechain\":true,\"agentId\":\"$agent\"")
+        let other = asked.replace(agent, "a9f8e7d6c5b400002")
+        let text = "${human(M1, "2026-12-20T14:02:00.000Z", "one")}$asked$asked$other${human(M3, "2026-12-20T14:08:00.000Z", "two")}"
+        std.sys.Stdio.Capture.feed_text(text)
+        assert ran(["--width=70", "--fields=none"])?.out == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━━━━━━━━━━━
+
+You
+  one
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 · subagent a1b2c3d4 ━━━━
+
+Prompt
+  look into it
+
+Prompt
+  look into it
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 · subagent a9f8e7d6 ━━━━
+
+Prompt
+  look into it
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━━━━━━━━━━━
+
+You
+  two
+"#
+        assert piped(asked)?.starts_with("━━ ~/src/app ${"━".repeat(47)}\n20 Dec 2026 · session 11111111 · subagent a1b2c3d4\n\nPrompt  ")
+    }
+}
+
 test "the other types, and records that aren't messages, are left out" {
     provide { TestHost } {
         let t = "2026-12-20T14:00:00.000Z"

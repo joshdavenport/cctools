@@ -13,7 +13,7 @@ Each message has a name line, and each session a title bar:
 
 ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context size is how
 much Claude read to write the reply. Messages are from You or Claude, or in a subagent's
-transcript, a Prompt that Claude wrote to it.
+transcript, a Prompt that Claude wrote to it. A subagent's title bar ends with its own ID.
 
 Options:
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;
