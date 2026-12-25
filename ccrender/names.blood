@@ -13,6 +13,9 @@ pub fn Session.title(s: Session) -> Vec<str> needs { std.sys.Clock } {
     parts
 }
 
+/// [[Session.title]] on one line. `""` if nothing is known.
+pub fn Session.title_line(s: Session) -> str needs { std.sys.Clock } { std.text.join(s.title(), " · ") }
+
 pub fn Author.name(a: Author) -> str {
     match a {
         .Person => "You",
@@ -42,6 +45,13 @@ pub fn Message.model_details(m: Message, fields: Fields) -> Vec<str> {
     if fields.model && !m.model.is_empty() { parts.push(m.model.strip_prefix("claude-") ?? m.model.clone()) }
     if fields.context && m.context > 0 { parts.push("${short_count(m.context)} tokens") }
     parts
+}
+
+/// [[Message.origin]] and [[Message.model_details]] on one line. `""` if there are none.
+pub fn Message.details_line(m: Message, fields: Fields) -> str needs { std.sys.Clock } {
+    let parts = m.origin(fields)
+    parts.append_move(m.model_details(fields))
+    std.text.join(parts, " · ")
 }
 
 /// A rounded count: `850`, `212k`, `1.2M`.

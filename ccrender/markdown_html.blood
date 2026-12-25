@@ -7,12 +7,12 @@ pub fn write_markdown_html(mut out: str, text: str) {
     let source = Source { text: text.clone() }
     md.parse_events(text, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
-            write_lines(mut out, source.definitions_before(batch.sources[i].start))
+            write_lines(mut out, source.take_definitions(batch.sources[i].start))
             write_event(mut out, source, batch, i, mut inlines)
-            source.pass(batch, i)
+            source.mark_drawn(batch, i)
         }
     }
-    write_lines(mut out, source.definitions_before(text.len()))
+    write_lines(mut out, source.take_definitions(text.len()))
     // Some Markdown shows nothing, such as a lone `#`.
     if out.len() == before { write_lines(mut out, text.lines()) }
 }
@@ -48,9 +48,14 @@ priv fn write_event(mut out: str, source: Source, batch: md.Batch, i: u64, mut i
         .Quote { count } => out.push("<blockquote>\n".repeat(count)),
         .EndQuote { count } => out.push("</blockquote>\n".repeat(count)),
         .Item { kind, position, .. } => {
-            if position is .First { fit } { out.push("<${list_tag(kind)}${if fit == .Tight { " class=\"tight\"" } else { "" }}>\n") }
-            let number = if kind is .Ordered { .. } { " value=\"${source.number(batch.sources[i])}\"" } else { "" }
-            out.push("<li$number>\n")
+            let number = if kind is .Ordered { .. } { source.number(batch.sources[i]) } else { "" }
+            if position is .First { fit } {
+                let class = if fit == .Tight { " class=\"tight\"" } else { "" }
+                // The room that the styles leave beside a list is enough for two digits.
+                let style = if number.len() > 2 { " style=\"padding-left: ${number.len() + 2}ch\"" } else { "" }
+                out.push("<${list_tag(kind)}$class$style>\n")
+            }
+            out.push(if number.is_empty() { "<li>\n" } else { "<li value=\"$number\">\n" })
         }
         .EndItem => out.push("</li>\n"),
         .EndList { kind, count } => out.push("</li>\n</${list_tag(kind)}>\n".repeat(count)),
@@ -98,7 +103,7 @@ priv fn write_cell(mut out: str, tag: str, align: md.Align, text: [u8], mut inli
 }
 
 /// Code with a class on each part that stands out in its language.
-pub fn code_html(code: str, language: str) -> str {
+priv fn code_html(code: str, language: str) -> str {
     let out = ""
     each_tone(std.text.join(code.lines(), "\n"), language) { text, tone =>
         let class = tone_class(tone)
@@ -188,6 +193,9 @@ priv fn PhraseHtml.end_link(mut p: PhraseHtml) {
 /// Whether an address is relative, or for the web or mail. The parser says too, but of the address
 /// from before control characters were removed, which can hide a scheme such as `javascript:`.
 priv fn is_safe_address(address: str) -> bool {
+    // Browsers take two slashes of either kind for the start of a computer's name. On a page opened from
+    // a file, that means a shared folder.
+    if address.len() > 1 && is_slash(address.byte(0)) && is_slash(address.byte(1)) { return false }
     for i in 0..address.len() {
         let b = address.byte(i)
         if b == '/' || b == '?' || b == '#' { return true }
@@ -198,5 +206,7 @@ priv fn is_safe_address(address: str) -> bool {
     }
     true
 }
+
+priv fn is_slash(b: u8) -> bool { b == '/' || b == '\\' }
 
 priv fn tag_name(tag: md.Tag) -> str { match tag { .Strong => "strong", .Em => "em", .Del => "del" } }

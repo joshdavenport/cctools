@@ -94,6 +94,8 @@ test "lists keep their numbers, nesting and checkboxes in HTML" {
 </ol>
 "#
         assert html_of(r#"- a\n\n- b"#)? == "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n"
+        // A long number needs more room than the page leaves beside a list.
+        assert html_of("2026. a")? == "<ol class=\"tight\" style=\"padding-left: 6ch\">\n<li value=\"2026\">\n<p>a</p>\n</li>\n</ol>\n"
         // One with nothing in it to put a checkbox beside.
         assert html_of(r#"-\n- [x] # a"#)?.contains("<li>\n</li>\n")
     }
@@ -136,6 +138,11 @@ test "links lead only to web, mail and relative addresses, and images are links"
             ("[a](javascript:alert(1)) [b](data:text/html,x) [c](JaVaScRiPt:alert(1))", "a b c"),
             // Removing a control character mustn't make an address that would have been refused.
             ("[a](java&#155;script:alert(1)) [b](java&#1;script:alert(1)) [c](&#1;javascript:alert(1)) [d](java&#10;script:x)", "a b c d"),
+            // These would name another computer, over the web or as a shared folder.
+            (r#"[a](//x.dev) [b](\\\\\\\\x\\y) [c](/\\x) [d](/x//y)"#, "a b c <a href=\"/x//y\">d</a>"),
+            // An address can go on a line of its own, and be indented there.
+            (r#"see [a](\n    https://x.dev)"#, "see <a href=\"https://x.dev\">a</a>"),
+            (r#"see\n    https://x.dev"#, "see<br>    <a href=\"https://x.dev\">https://x.dev</a>"),
             (r#"[a](x\"onclick=\"y)"#, "<a href=\"x&quot;onclick=&quot;y\">a</a>"),
             ("![a <b>](https://x.dev/a.png) ![](b.png)", "<a href=\"https://x.dev/a.png\">[image: a &lt;b&gt;]</a> <a href=\"b.png\">[image]</a>"),
             ("![a](data:image/png;base64,AA)", "[image: a]"),
@@ -328,6 +335,14 @@ test "--css adds styles after the built-in ones, and can't end them early" {
             // CSS reads `\/` as a plain slash.
             assert page.contains("\n</style>\n<style>\n@import 'x';\n:root { --cc-user: red }\np::after { content: '<\\/STYLE><script>' }\n</style>\n</head>\n")
         }
+    }
+}
+
+test "a mark at the start of a stylesheet that says it's UTF-8 is left out" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        std.sys.write_text("/my.css", "\u{feff}p {}")?
+        assert ran(["-fhtml", "--css=/my.css", "/s.jsonl"])?.out.contains("\n<style>\np {}\n</style>\n")
     }
 }
 

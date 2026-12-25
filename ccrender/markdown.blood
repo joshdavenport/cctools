@@ -9,7 +9,7 @@ pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
         for i in 0..batch.events.len {
             d.keep_definitions(batch.sources[i].start)
             d.draw(batch, i, mut inlines)
-            d.source.pass(batch, i)
+            d.source.mark_drawn(batch, i)
         }
     }
     d.keep_definitions(text.len())
@@ -95,7 +95,7 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
 
 /// Draws the link definitions before `end` that haven't been drawn.
 priv fn Drawing.keep_definitions(mut d: Drawing, end: u64) {
-    let lines = d.source.definitions_before(end)
+    let lines = d.source.take_definitions(end)
     if lines.is_empty() { return }
     d.page.block()
     for line in lines { d.page.text(Styled.of(line, d.base())) }

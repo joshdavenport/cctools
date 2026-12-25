@@ -8,15 +8,15 @@ pub struct Source {
 }
 
 /// Notes that a block has been drawn.
-pub fn Source.pass(mut s: Source, batch: md.Batch, i: u64) {
+pub fn Source.mark_drawn(mut s: Source, batch: md.Batch, i: u64) {
     // Lists and quotes are drawn by the blocks inside them.
     if batch.events[i] is .Para { .. } | .Heading { .. } | .Code { .. } | .Raw { .. } | .Table { .. } { s.seen = batch.sources[i].end }
 }
 
 /// The lines of the link definitions between what has been drawn and `end`, such as
 /// `[1]: https://x.dev`. The parser has no event for them, and they may be all that has the address,
-/// or not be meant as links at all.
-pub fn Source.definitions_before(mut s: Source, end: u64) -> Vec<str> {
+/// or not be meant as links at all. They then count as drawn.
+pub fn Source.take_definitions(mut s: Source, end: u64) -> Vec<str> {
     let found: Vec<str> = []
     if end <= s.seen { return found }
     let skipped = s.text[s.seen..end].lines()
@@ -44,8 +44,12 @@ pub fn Source.marker(s: Source, item: md.Span) -> str {
     s.text[item.start..std.num.min(end + 1, item.end)].clone()
 }
 
-/// A paragraph with the indentation of its lines, which Markdown ignores but pasted code needs. It's
-/// written as no-break spaces, which the parser leaves alone and [[spaced]] turns back into spaces.
+/// Stands for a space that a line is indented by. It's a form feed, which the parser keeps but still
+/// counts as a space, so that a link can follow it. [[clean]] leaves none in the text itself.
+priv const INDENTATION: str = "\u{c}"
+
+/// A paragraph with the indentation of its lines, which Markdown ignores but pasted code needs. Its
+/// text goes through [[spaced]] once it's parsed.
 pub fn Source.indented(s: Source, batch: md.Batch, text: md.Span) -> str {
     let first = s.column(batch, text.start)
     let at = text.start
@@ -54,7 +58,7 @@ pub fn Source.indented(s: Source, batch: md.Batch, text: md.Span) -> str {
         if at > text.start {
             out.push("\n")
             let column = s.column(batch, at)
-            if column > first { out.push("\u{a0}".repeat(column - first)) }
+            if column > first { out.push(INDENTATION.repeat(column - first)) }
         }
         out.push(expand_tabs(line))
         at += line.len() + 1
@@ -70,9 +74,5 @@ priv fn Source.column(s: Source, batch: md.Batch, at: u64) -> u64 {
     expand_tabs(s.text[start..end].clone()).str_width()
 }
 
-/// Lines with their tabs expanded.
-pub fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
-
-/// Text to print. No-break spaces stand for indentation, so they become plain ones, as do any the
-/// writer used.
-pub fn spaced(text: [u8]) -> str { printable(text).replace("\u{a0}", " ") }
+/// Text to print, with its indentation as spaces again.
+pub fn spaced(text: [u8]) -> str { printable(std.text.from_utf8_lossy(text).replace(INDENTATION, " ")) }

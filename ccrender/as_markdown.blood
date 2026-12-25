@@ -7,7 +7,7 @@ pub fn write_as_markdown(mut out: str, c: Conversation, layout: Layout) needs { 
     for session in c.sessions {
         for i in 0..session.messages.len() {
             if !out.is_empty() { out.push("\n---\n\n") }
-            let title = std.text.join(session.title(), " · ")
+            let title = session.title_line()
             if i == 0 && !title.is_empty() { out.push("${code_span(title)}\n\n") }
             write_message(mut out, session.messages[i], layout)
         }
@@ -15,9 +15,8 @@ pub fn write_as_markdown(mut out: str, c: Conversation, layout: Layout) needs { 
 }
 
 priv fn write_message(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
-    let details = m.origin(layout.fields)
-    details.append_move(m.model_details(layout.fields))
-    let beside = if details.is_empty() { "" } else { " ${code_span(std.text.join(details, " · "))}" }
+    let details = m.details_line(layout.fields)
+    let beside = if details.is_empty() { "" } else { " ${code_span(details)}" }
     out.push("**${m.author.name()}**$beside\n")
     for b in m.blocks {
         let short = layout.show.is_short(b.kind)
@@ -50,22 +49,13 @@ priv fn write_call(mut out: str, tool: Tool, layout: Layout) {
 
 /// Adds what a tool gave back for `steps`, if there's a result.
 priv fn write_back_as_markdown(mut out: str, steps: [Step], layout: Layout) {
-    let has_result = false
-    let words: Vec<str> = []
-    for step in steps {
-        let .Some(back) = step.back else { continue }
-        has_result = true
-        for part in back { words.push(part.words()) }
-    }
-    if !has_result { return }
-    if words.is_empty() {
+    let .Some(parts) = results_of(steps) else { return }
+    if parts.is_empty() {
         write_paragraph(mut out, "*$NO_OUTPUT*")
     } else if layout.show.is_short(.ToolResult) {
-        write_paragraph(mut out, short_line(std.text.join(words, " "), layout))
+        write_paragraph(mut out, short_line(std.text.join([part.words() for part in parts], " "), layout))
     } else {
-        for step in steps {
-            for part in step.back ?? [] { write_excerpt_as_markdown(mut out, part, layout.limit) }
-        }
+        for part in parts { write_excerpt_as_markdown(mut out, part, layout.limit) }
     }
 }
 

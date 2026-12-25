@@ -45,7 +45,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     match o.format {
         .Terminal => write_terminal(mut out, c, layout),
         .Markdown => write_as_markdown(mut out, c, layout),
-        .Html => write_page(mut out, c, css, layout),
+        .Html => write_as_html(mut out, c, css, layout),
     }
     if o.output is .Some(path) {
         // With nothing to print, keep a file that's already there rather than empty it.
@@ -64,7 +64,9 @@ priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage 
 }
 
 priv fn read_css(path: str) -> str needs { std.sys.Fs } fails { options.Usage } {
-    try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail options.Usage { message: "can't read $path" } }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail options.Usage { message: "can't read $path" } }
+    // Some editors start a file with this mark. Inside a page, it would be part of the first selector.
+    text.strip_prefix("\u{feff}") ?? text
 }
 
 priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { options.Usage } {

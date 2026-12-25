@@ -87,7 +87,19 @@ pub fn Tool.about(t: Tool) -> str {
     std.text.join(words, " ")
 }
 
-/// A part as plain text, for when there's one line to show it in.
+/// All that a tool gave back for `steps`. `None` if there's no result, and empty if it says nothing.
+pub fn results_of(steps: [Step]) -> Option<Vec<Part>> {
+    let parts: Vec<Part> = []
+    let has_result = false
+    for step in steps {
+        let .Some(back) = step.back else { continue }
+        has_result = true
+        for part in back { parts.push(part.clone()) }
+    }
+    if has_result { .Some(parts) } else { .None }
+}
+
+/// A part as plain text.
 pub fn Part.words(p: Part) -> str {
     match p {
         .Text(text) | .Markdown(text) => text.clone(),

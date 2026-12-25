@@ -3,13 +3,14 @@ namespace ccrender
 /// The page's own styles. The variables and labels in the comment are for anyone to use, so changing
 /// one breaks their stylesheets. The classes are only for us.
 pub const STYLES: str = r#"/*
-To restyle this page, give ccrender a stylesheet with --css FILE. Its styles come after these.
+To restyle this page, give ccrender a stylesheet with --css FILE. Its styles come after these. The
+page can't load anything, so any fonts and images they use have to be data: URLs.
 
 These variables can be set on :root, for light and dark mode at once. To set one for dark mode
 alone, put that in @media (prefers-color-scheme: dark).
 
-  --cc-font        text
-  --cc-font-code   code, and what tools were given and gave back
+  --cc-font        font of the text
+  --cc-font-code   font of code, and of what tools were given and gave back
   --cc-size        size of the text, which other sizes follow
   --cc-space       space between paragraphs, which other spaces follow
   --cc-width       the widest that the conversation gets
@@ -17,14 +18,16 @@ alone, put that in @media (prefers-color-scheme: dark).
   --cc-background  the page
   --cc-surface     behind code and tools
   --cc-border      lines, such as those of tables
-  --cc-text        text
+  --cc-text        color of the text
   --cc-dim         thinking, and details such as times
   --cc-link        links
-  --cc-user        your name
-  --cc-claude      Claude's name
+  --cc-user        the names You and Prompt
+  --cc-claude      the name Claude
   --cc-failed      tool calls that failed
 
-  --cc-keyword     keywords, and the rest are other parts of code
+In highlighted code:
+
+  --cc-keyword     keywords
   --cc-string      strings
   --cc-number      numbers and constants
   --cc-type        types
@@ -101,7 +104,7 @@ h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr, .table { margin: var(--c
 h1, h2, h3, h4, h5, h6 { line-height: 1.3; }
 h3, h4, h5, h6 { margin-top: calc(2 * var(--cc-space)); }
 h1 { margin-top: 0; padding-bottom: var(--cc-space); border-bottom: 1px solid var(--cc-border); font-size: 1.1em; }
-h2 { display: inline; margin: 0 0.5em 0 0; font-size: 1em; }
+h2 { display: inline; margin: 0 calc(0.5 * var(--cc-space)) 0 0; font-size: 1em; }
 h3 { font-size: 1.3em; }
 h4 { font-size: 1.15em; }
 h5, h6 { font-size: 1em; }
@@ -110,23 +113,23 @@ header span, .label { color: var(--cc-dim); font-size: 0.85em; }
 .claude h2 { color: var(--cc-claude); }
 .failed h2, .name.failed { color: var(--cc-failed); }
 [data-type="thinking"] { color: var(--cc-dim); }
-/* Spaces are kept, as in the line breaks that a person puts in their text. */
+/* Keeps the spaces that text was indented or lined up with. */
 p, h3, h4, h5, h6, th, td { white-space: pre-wrap; }
 .tight > li > p { margin: 0; }
 .tight > li > ul, .tight > li > ol { margin: 0; }
 ul, ol { padding-left: 1.75em; }
 li:has(> p > input:first-child) { list-style: none; }
 input { margin: 0 0.25em 0 -1.4em; vertical-align: -0.1em; }
-blockquote { padding-left: 1em; border-left: 3px solid var(--cc-border); color: var(--cc-dim); }
+blockquote { padding-left: var(--cc-space); border-left: 3px solid var(--cc-border); color: var(--cc-dim); }
 hr { border: 0; border-top: 1px solid var(--cc-border); }
 a { color: var(--cc-link); }
 code, pre { font-family: var(--cc-font-code); font-size: 0.875em; }
 code { padding: 0.15em 0.35em; border-radius: 0.3em; background: var(--cc-surface); }
-pre { padding: 0.8em 1em; border-radius: 0.5em; background: var(--cc-surface); line-height: 1.5; tab-size: 4; overflow-x: auto; }
+pre { padding: var(--cc-space) calc(1.25 * var(--cc-space)); border-radius: 0.5em; background: var(--cc-surface); line-height: 1.5; tab-size: 4; overflow-x: auto; }
 pre code { padding: 0; background: none; font-size: 1em; overflow-wrap: normal; }
 .table { overflow-x: auto; }
 table { border-collapse: collapse; }
-th, td { min-width: 5em; padding: 0.35em 0.75em; border: 1px solid var(--cc-border); text-align: left; vertical-align: top; overflow-wrap: break-word; }
+th, td { min-width: 5em; padding: calc(0.5 * var(--cc-space)) var(--cc-space); border: 1px solid var(--cc-border); text-align: left; vertical-align: top; overflow-wrap: break-word; }
 th { background: var(--cc-surface); }
 .center { text-align: center; }
 .right { text-align: right; }
@@ -134,7 +137,7 @@ th { background: var(--cc-surface); }
 .name { font-weight: 600; }
 .short { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-type="tool-use"] pre, [data-type="tool-result"] pre { white-space: pre-wrap; }
-[data-type="tool-use"] > [data-type="tool-result"] { margin-left: 1em; }
+[data-type="tool-use"] > [data-type="tool-result"] { margin-left: calc(1.25 * var(--cc-space)); }
 .keyword { color: var(--cc-keyword); }
 .string { color: var(--cc-string); }
 .number { color: var(--cc-number); }

@@ -2,7 +2,7 @@ namespace ccrender
 
 /// Writes a conversation as one HTML page, with everything it needs inside it. `css` has the styles to
 /// add to our own. No element has an ID, as sessions can share theirs and headings can repeat.
-pub fn write_page(mut out: str, c: Conversation, css: Option<str>, layout: Layout) needs { std.sys.Clock } {
+pub fn write_as_html(mut out: str, c: Conversation, css: Option<str>, layout: Layout) needs { std.sys.Clock } {
     if c.sessions.is_empty() { return }
     out.push("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"$POLICY\">\n")
@@ -21,13 +21,13 @@ priv const POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; img-src
 
 /// What the browser calls the page.
 priv fn page_title(c: Conversation) -> str needs { std.sys.Clock } {
-    let title = std.text.join(c.sessions[0].title(), " · ")
+    let title = c.sessions[0].title_line()
     let others = c.sessions.len() - 1
     "${if title.is_empty() { "Conversation" } else { title }}${if others > 0 { " and $others more" } else { "" }}"
 }
 
 priv fn write_section(mut out: str, session: Session, layout: Layout) needs { std.sys.Clock } {
-    let title = std.text.join(session.title(), " · ")
+    let title = session.title_line()
     out.push("<section>\n")
     if !title.is_empty() { out.push("<h1>${escape(title)}</h1>\n") }
     for m in session.messages { write_article(mut out, m, layout) }
@@ -35,9 +35,8 @@ priv fn write_section(mut out: str, session: Session, layout: Layout) needs { st
 }
 
 priv fn write_article(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
-    let details = m.origin(layout.fields)
-    details.append_move(m.model_details(layout.fields))
-    let beside = if details.is_empty() { "" } else { " <span>${escape(std.text.join(details, " · "))}</span>" }
+    let details = m.details_line(layout.fields)
+    let beside = if details.is_empty() { "" } else { " <span>${escape(details)}</span>" }
     out.push("<article class=\"${author_class(m.author)}\">\n<header><h2>${m.author.name()}</h2>$beside</header>\n")
     for b in m.blocks { write_block(mut out, b, layout) }
     out.push("</article>\n")
@@ -101,14 +100,7 @@ priv fn write_call_html(mut out: str, tool: Tool, layout: Layout) {
 
 /// Adds what a tool gave back for `steps`, if there's a result.
 priv fn write_back_html(mut out: str, steps: [Step], layout: Layout) {
-    let has_result = false
-    let parts: Vec<Part> = []
-    for step in steps {
-        let .Some(back) = step.back else { continue }
-        has_result = true
-        for part in back { parts.push(part.clone()) }
-    }
-    if !has_result { return }
+    let .Some(parts) = results_of(steps) else { return }
     start_block(mut out, .ToolResult)
     if parts.is_empty() {
         write_label(mut out, NO_OUTPUT)
