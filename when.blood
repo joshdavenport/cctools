@@ -1,0 +1,59 @@
+namespace ccgrep
+
+priv const SECOND: i64 = 1000000000
+
+/// A transcript timestamp in local time, to the minute.
+priv fn local_time(ts: str) -> str needs { std.sys.Clock } {
+    try { std.time.format_civil(std.time.local(std.time.parse_rfc3339(ts)?)?, "%F %H:%M") } catch { std.Malformed { .. } | std.sys.IoError { .. } => ts.clone() }
+}
+
+/// Which end of a range a time names. "2026-12-25" starts at midnight as a start, and runs to
+/// the last moment of the day as an end; "14:02" likewise covers its whole minute.
+@derive(Copy, Eq)
+pub enum Edge { Start, End }
+
+/// Reads a `--since` or `--until` value into the form transcripts use.
+pub fn parse_when(value: str, edge: Edge) -> str needs { std.sys.Clock } fails { Usage } {
+    let ns = try { when_ns(value.trim(), edge)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } | std.sys.IoError { .. } =>
+            fail Usage { message: "can't read time '$value': use 2026-12-25, 2026-12-25T14:00 or an age like 30m, 12h, 2d, 1w" }
+    }
+    let utc = std.time.utc(std.time.Timestamp { ns })
+    // Milliseconds, the precision transcripts use.
+    "${std.time.format_civil(utc, "%FT%T")}.${std.time.format_civil(utc, "%N")[..3]}Z"
+}
+
+priv fn when_ns(s: str, edge: Edge) -> i64 needs { std.sys.Clock } fails { std.Malformed, std.Overflow, std.sys.IoError } {
+    if age_ns(s)? is .Some(age) { return std.sys.Clock.wall().ns - age }
+    // With a zone it is an exact instant.
+    if s.ends_with("Z") || s.len() > 19 { return std.time.parse_rfc3339(s)?.ns }
+    let (civil, span) = match s.len() {
+        10 => ("${s}T00:00:00Z", 86400 * SECOND),
+        16 => ("${s[..10]}T${s[11..]}:00Z", 60 * SECOND),
+        19 => ("${s[..10]}T${s[11..]}Z", SECOND),
+        _ => fail std.Malformed { at: 0 },
+    }
+    let from = std.time.parse_rfc3339(civil)?.ns
+    if edge == .Start { utc_from_local(from)? } else { utc_from_local(from + span)? - 1000000 }
+}
+
+/// `30m`, `12h`, `2d`, `1w` in nanoseconds, or `None` when `s` isn't an age.
+priv fn age_ns(s: str) -> Option<i64> fails { std.Malformed, std.Overflow } {
+    if s.len() < 2 || s.len() > 7 { return .None }
+    let unit = match s.byte(s.len() - 1) {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        'w' => 604800,
+        _ => return .None,
+    }
+    .Some(std.num.parse_u64(s[..s.len() - 1])?.to_i64() * unit * SECOND)
+}
+
+/// The instant when local clocks show `local`, given as if it were UTC. The second pass settles
+/// times near a daylight-saving change.
+priv fn utc_from_local(local: i64) -> i64 needs { std.sys.Clock } fails { std.sys.IoError } {
+    let guess = local - std.sys.Clock.zone_offset(std.time.Timestamp { ns: local })? * SECOND
+    local - std.sys.Clock.zone_offset(std.time.Timestamp { ns: guess })? * SECOND
+}

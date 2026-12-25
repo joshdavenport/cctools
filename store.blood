@@ -1,0 +1,113 @@
+namespace ccgrep
+
+/// One transcript file. Claude Code keeps a session at `<folder>/<session>.jsonl` and its
+/// subagents under `<folder>/<session>/subagents/`.
+pub struct Transcript { path: str, folder: str, session: str, agent: str = "" }
+
+/// The name printed for a transcript, and accepted by `--session`.
+pub fn Transcript.label(t: Transcript) -> str {
+    if t.agent.is_empty() { t.session.clone() } else { "${t.session}/${t.agent}" }
+}
+
+/// Where Claude Code keeps transcripts for this user.
+pub fn projects_root() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? std.path.join(std.sys.home_dir() ?? "/", ".claude")
+    std.path.join(base, "projects")
+}
+
+/// The transcripts found, and the paths that exist but couldn't be read.
+pub struct Listing { transcripts: Vec<Transcript> = [], unreadable: Vec<str> = [] }
+
+/// Every transcript below `root`. Folders are listed in parallel.
+pub fn list_transcripts(root: str, subagents: bool) -> Listing needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let folders = [e.name.clone() for e in std.sys.Fs.list(root)? if e.kind == .Dir]
+    let found = std.tasks.par_map_dynamic(folders.view_of(), 1) { folder => list_folder(root, folder, subagents) }
+    let all = Listing {}
+    for part in move found {
+        let Listing { transcripts, unreadable } = move part
+        all.transcripts.append_move(move transcripts)
+        all.unreadable.append_move(move unreadable)
+    }
+    all
+}
+
+priv fn list_folder(root: str, folder: str, subagents: bool) -> Listing needs { std.sys.Fs } {
+    let out = Listing {}
+    let dir = std.path.join(root, folder)
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { kind, .. } => {
+        note_unreadable(mut out, dir, kind)
+        []
+    } }
+    for e in entries {
+        if e.name.ends_with(".jsonl") {
+            out.transcripts.push(Transcript { path: std.path.join(dir, e.name), folder: folder.clone(), session: stem(e.name) })
+        } else if subagents && e.kind == .Dir {
+            let nested = std.path.join(std.path.join(dir, e.name), "subagents")
+            let files = try { std.fs_ops.walk_dir(nested)? } catch { std.sys.IoError { kind, .. } => {
+                note_unreadable(mut out, nested, kind)
+                []
+            } }
+            for f in files {
+                if f.is_dir || !f.path.ends_with(".jsonl") { continue }
+                let leaf = f.path[(f.path.rfind("/") ?? 0) + 1..].clone()
+                out.transcripts.push(Transcript { path: f.path.clone(), folder: folder.clone(), session: e.name.clone(), agent: stem(leaf) })
+            }
+        }
+    }
+    out
+}
+
+/// Something missing holds nothing to search; sessions without subagents have no such folder.
+priv fn note_unreadable(mut out: Listing, path: str, why: std.sys.IoKind) {
+    if why != .NotFound { out.unreadable.push(path.clone()) }
+}
+
+priv fn stem(name: str) -> str { name[..name.len() - ".jsonl".len()].clone() }
+
+/// Claude Code's folder name for a project directory: every other character becomes `-`.
+pub fn folder_name(dir: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(dir.len())
+    for c in dir.chars() {
+        let keep = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+        out.push_byte(if keep { c.to_u8() } else { '-' })
+    }
+    out.to_str() ?? ""
+}
+
+/// Longer names are cut here and given a hash suffix.
+priv const FOLDER_LIMIT: u64 = 200
+
+pub fn folder_holds(folder: str, dir: str) -> bool {
+    let name = folder_name(dir)
+    folder == name || (name.len() > FOLDER_LIMIT && folder.len() > FOLDER_LIMIT && folder.starts_with(name[..FOLDER_LIMIT]))
+}
+
+/// How much of a transcript to read when looking for its directory.
+priv const HEAD_BYTES: u64 = 262144
+
+/// The real directory behind `folder`, read from the `cwd` its transcripts record, since the
+/// folder name alone can't be turned back into a path. Falls back to the folder name.
+pub fn project_dir(folder: str, transcripts: [Transcript]) -> str needs { std.sys.Fs } {
+    let key = "\"cwd\":"
+    for t in transcripts {
+        if t.folder != folder || !t.agent.is_empty() { continue }
+        let head = read_head(t.path) ?? std.bytes.Bytes.new()
+        let d = head.view_of()
+        let at = std.bytes.find(d, 0, d.len(), key)
+        while at < d.len() {
+            // A session can change directory; the one that names the folder is where it started.
+            let dir = std.json.Cursor.new(d[at + key.len()..]).as_str() ?? ""
+            if folder_holds(folder, dir) { return dir }
+            at = std.bytes.find(d, at + key.len(), d.len(), key)
+        }
+    }
+    folder.clone()
+}
+
+priv fn read_head(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_at(fd, 0, HEAD_BYTES, mut head)?
+    head
+}

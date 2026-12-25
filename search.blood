@@ -1,0 +1,128 @@
+namespace ccgrep
+
+/// What the caller needs from each match.
+@derive(Copy, Eq)
+pub enum Want {
+    /// Only how many there were.
+    Count,
+    Text,
+    /// The text, and where in it the pattern matched.
+    Spans,
+    /// The JSONL line as it is in the file.
+    Raw,
+}
+
+@derive(Copy)
+pub struct Reach { before: u64 = 0, after: u64 = 0, max: Option<u64> = .None, want: Want = .Text }
+
+/// One message to print: a match, or context around one.
+pub struct Hit {
+    kind: Kind,
+    ts: str,
+    /// The decoded text, or the whole JSONL line for `Want.Raw`.
+    text: std.bytes.Bytes,
+    /// Where the pattern matched in `text`; filled in only for `Want.Spans`.
+    spans: Vec<regex.Span>,
+    /// 1-based line in the JSONL file.
+    line: u64,
+    matched: bool,
+    /// Selected messages were left out between this hit and the one before it.
+    gap: bool,
+}
+
+pub struct Found { matches: u64, last_active: str, hits: Vec<Hit> }
+
+@derive(Copy)
+priv struct Row { from: u64, to: u64, matched: bool, gap: bool = false }
+
+/// Searches one transcript's bytes. `None` when nothing in it matches.
+pub fn search(d: [u8], query: Query, sel: Selection, reach: Reach) -> Option<Found> {
+    let text = std.bytes.Bytes.new()
+    let rows = []
+    let at = 0
+    while at < d.len() && rows.len() < (reach.max ?? std.u64.MAX) {
+        let candidate = query.prefilter.next(d, at)
+        if candidate >= d.len() { break }
+        let row = row_at(d, candidate)
+        at = row.to + 1
+        if read_message(d[row.from..row.to], sel, mut text).is_some() && regex.is_match_bytes(query.matcher, text.view_of()) { rows.push(row) }
+    }
+    if rows.is_empty() { return .None }
+    let matches = rows.len()
+    let hits = []
+    if reach.want != .Count {
+        if reach.before + reach.after > 0 { rows = with_context(d, rows, sel, reach) }
+        let line = 1
+        let counted = 0
+        for row in rows {
+            line += std.bytes.count_byte(d[counted..row.from], '\n')
+            counted = row.from
+            let source = d[row.from..row.to]
+            let .Some(m) = read_message(source, sel, mut text) else { continue }
+            let body = std.bytes.Bytes.new()
+            body.push_bytes(if reach.want == .Raw { source } else { text.view_of() })
+            let spans = []
+            if reach.want == .Spans && row.matched {
+                for s in regex.find_all_bytes(query.matcher, text.view_of()).view_of() {
+                    if s.lo < s.hi { spans.push(s) }
+                }
+            }
+            hits.push(Hit { kind: m.kind, ts: m.ts.clone(), text: move body, spans: move spans, line, matched: row.matched, gap: row.gap })
+        }
+    }
+    .Some(Found { matches, last_active: last_active(d), hits: move hits })
+}
+
+priv fn row_at(d: [u8], inside: u64) -> Row {
+    let from = if d[..inside].rfind_byte('\n') is .Some(nl) { nl + 1 } else { 0 }
+    Row { from, to: std.bytes.find_byte(d, inside, d.len(), '\n'), matched: true }
+}
+
+priv fn is_selected(d: [u8], row: Row, sel: Selection, mut text: std.bytes.Bytes) -> bool {
+    read_message(d[row.from..row.to], sel, mut text).is_some()
+}
+
+/// Adds neighbouring selected messages around each match, in file order and without repeats.
+priv fn with_context(d: [u8], matches: Vec<Row>, sel: Selection, reach: Reach) -> Vec<Row> {
+    let text = std.bytes.Bytes.new()
+    let out = []
+    let printed = 0
+    for i in 0..matches.len() {
+        let m = matches[i]
+        let before: Vec<Row> = []
+        let from = m.from
+        let gap = false
+        while from > printed {
+            let row = Row { matched: false, ..row_at(d, from - 1) }
+            from = row.from
+            if !is_selected(d, row, sel, mut text) { continue }
+            if before.len() == reach.before {
+                gap = !out.is_empty()
+                break
+            }
+            before.push(row)
+        }
+        before.reverse()
+        before.push(m)
+        before[0].gap = gap
+        out.append_copy(before)
+        printed = m.to + 1
+        let limit = if i + 1 < matches.len() { matches[i + 1].from } else { d.len() }
+        let after = 0
+        while after < reach.after && printed < limit {
+            let row = Row { matched: false, ..row_at(d, printed) }
+            printed = row.to + 1
+            if is_selected(d, row, sel, mut text) {
+                out.push(row)
+                after += 1
+            }
+        }
+    }
+    out
+}
+
+/// The time of the newest record, which orders sessions. Transcripts are append-only.
+priv fn last_active(d: [u8]) -> str {
+    let key = "\"timestamp\":"
+    if d.rfind(key) is .Some(at) { std.json.Cursor.new(d[at + key.len()..]).as_str() ?? "" } else { "" }
+}

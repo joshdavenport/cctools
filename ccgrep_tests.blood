@@ -1,0 +1,394 @@
+namespace ccgrep
+
+// Every test drives the CLI: arguments and a transcript folder in; stdout, stderr and exit code out.
+
+const PROJ: str = "/home/jo/.claude/projects/-home-jo-src-app"
+const S1: str = "11111111-aaaa-4000-8000-000000000001"
+const S2: str = "22222222-bbbb-4000-8000-000000000002"
+
+/// A machine in memory: empty disk, captured output, UTC clock.
+bundle TestHost = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic }
+
+struct Ran { code: u8, out: str, err: str }
+
+fn ran(args: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Env.Test.set("HOME", "/home/jo")
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = run(args)
+    Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+/// A JSONL record: `body` is everything between the shared leading and trailing fields.
+fn rec(ts: str, body: str) -> str {
+    "{\"isSidechain\":false,$body,\"timestamp\":\"$ts\",\"cwd\":\"/home/jo/src/app\"}\n"
+}
+
+fn human(ts: str, text: str) -> str {
+    rec(ts, "\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$text\"},\"origin\":{\"kind\":\"human\"}")
+}
+
+fn reply(ts: str, block: str) -> str {
+    rec(ts, "\"message\":{\"role\":\"assistant\",\"content\":[$block]},\"type\":\"assistant\"")
+}
+
+fn said(ts: str, text: str) -> str { reply(ts, "{\"type\":\"text\",\"text\":\"$text\"}") }
+
+fn put(path: str, records: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(std.text.join(records, "")))?
+}
+
+test "finds human and assistant text and prints a header then the whole message" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [
+            human("2026-12-20T14:02:00.000Z", "fix the \\\"parser\\\"\\nplease"),
+            said("2026-12-20T14:03:00.000Z", "the parser is fixed"),
+            said("2026-12-20T14:04:00.000Z", "anything else?"),
+        ])?
+        let r = ran(["parser"])?
+        assert r.err == ""
+        assert r.out == "$S1  ~/src/app  2026-12-20 14:02  user\nfix the \"parser\"\nplease\n$S1  ~/src/app  2026-12-20 14:03  assistant\nthe parser is fixed\n"
+        assert r.code == 0
+    }
+}
+
+test "exits 1 with no output when nothing matches" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [human("2026-12-20T14:02:00.000Z", "hello")])?
+        let r = ran(["parser"])?
+        assert r.out == ""
+        assert r.code == 1
+    }
+}
+
+/// One transcript holding every kind of text, each containing the word `needle`.
+fn put_every_kind() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let t = "2026-12-20T14:00:00.000Z"
+    put("$PROJ/$S1.jsonl", [
+        human(t, "needle typed"),
+        rec(t, r#""type":"attachment","attachment":{"type":"queued_command","prompt":"needle queued","origin":{"kind":"human"}}"#),
+        rec(t, r#""type":"attachment","attachment":{"type":"queued_command","prompt":"needle notified","origin":{"kind":"task-notification"}}"#),
+        rec(t, r#""type":"user","message":{"content":[{"type":"text","text":"needle skill body"}]},"isMeta":true"#),
+        rec(t, r#""type":"user","message":{"content":"needle summary"},"isCompactSummary":true"#),
+        rec(t, r#""type":"user","message":{"content":"<system-reminder>needle reminder"}"#),
+        rec(t, r#""type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["You are","needle system"]}"#),
+        reply(t, r#"{"type":"thinking","thinking":"needle thought"}"#),
+        said(t, "needle said"),
+        reply(t, r#"{"type":"tool_use","name":"Edit","input":{"file":"needle.txt","n":2,"edits":[{"old":"say \"hi\"\nneedle"}]}}"#),
+        rec(t, r#""type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"needle result"},{"type":"image","source":{}}]}]},"toolUseResult":"needle copy""#),
+        rec(t, r#""type":"api-request-blob","message":{"role":"user","content":"needle blob"}"#),
+    ])?
+}
+
+test "searches only what a person or Claude wrote by default" {
+    provide { TestHost } {
+        put_every_kind()?
+        assert ran(["-h", "needle"])?.out == "needle typed\nneedle queued\nneedle said\n"
+    }
+}
+
+test "-t replaces the types searched and -T removes from them" {
+    provide { TestHost } {
+        put_every_kind()?
+        assert ran(["-t", "assistant", "-h", "needle"])?.out == "needle said\n"
+        assert ran(["-tuser,thinking", "-h", "needle"])?.out == "needle typed\nneedle queued\nneedle thought\n"
+        assert ran(["-t", "default", "--type=tool_result", "-h", "needle"])?.out == "needle typed\nneedle queued\nneedle said\nneedle result\n"
+        assert ran(["-T", "user", "-h", "needle"])?.out == "needle said\n"
+        assert ran(["-t", "meta", "-h", "needle"])?.out == "needle notified\nneedle skill body\nneedle summary\n<system-reminder>needle reminder\n"
+        assert ran(["-t", "system", "-h", "needle"])?.out == "You are\nneedle system\n"
+        assert ran(["-t", "all", "-T", "default,meta,system,thinking,tool-result", "-h", "needle"])?.out == "Edit\nfile: needle.txt\nn: 2\nold: say \"hi\"\nneedle\n"
+    }
+}
+
+test "tool input matches across the key and its value" {
+    provide { TestHost } {
+        put_every_kind()?
+        assert ran(["-t", "tool-use", "-c", "-h", "file: needle"])?.out == "1\n"
+        assert ran(["-t", "tool-use", "-c", "-h", " needle"])?.out == "1\n"
+        assert ran(["-t", "tool-use", "-c", "-h", "(:|=) needle"])?.out == "1\n"
+        assert ran(["-t", "tool-use", "-c", "-h", "-i", ". NEEDLE"])?.out == "1\n"
+        assert ran(["-t", "tool-use", "-c", "-h", "-F", "say \"hi\""])?.out == "1\n"
+    }
+}
+
+test "pattern flags follow grep" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [
+            human("2026-12-20T14:00:00.000Z", "Foo.bar"),
+            human("2026-12-20T14:01:00.000Z", "foobar\\nfoo end"),
+            human("2026-12-20T14:02:00.000Z", "a|b caf\u{e9}"),
+        ])?
+        assert ran(["-h", "Foo"])?.out == "Foo.bar\n"
+        assert ran(["-hc", "-i", "foo"])?.out == "2\n"
+        assert ran(["-hF", "o.b"])?.out == "Foo.bar\n"
+        assert ran(["-hw", "foo"])?.out == "foobar\nfoo end\n"
+        assert ran(["-h", "^foo end$"])?.out == "foobar\nfoo end\n"
+        assert ran(["-h", "bar\\nfoo"])?.out == "foobar\nfoo end\n"
+        assert ran(["-hc", "-e", "Foo", "--regexp=caf\u{e9}"])?.out == "2\n"
+        assert ran(["-hi", "CAF\u{c9}"])?.out == "a|b caf\u{e9}\n"
+        assert ran(["-rnHEh", "Foo"])?.code == 0
+        assert ran(["-h", "--", "-x|end"])?.out == "foobar\nfoo end\n"
+    }
+}
+
+test "mistakes exit 2 and say what to do instead" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [human("2026-12-20T14:00:00.000Z", "hello")])?
+        let path = ran(["hello", "src/"])?
+        assert path.code == 2
+        assert path.out == ""
+        assert path.err == "ccgrep: unexpected argument 'src/': ccgrep always searches all transcripts; use -d DIR to limit it to one project\n"
+        let kind = ran(["-t", "tools", "hello"])?
+        assert kind.code == 2
+        assert kind.err == "ccgrep: unknown type 'tools': use user, assistant, thinking, tool-use, tool-result, system, meta, default or all\n"
+        let flag = ran(["-v", "hello"])?
+        assert flag.code == 2
+        assert flag.err == "ccgrep: unsupported option '-v'; see ccgrep --help\n"
+        assert ran([])?.err == "ccgrep: no pattern given; see ccgrep --help\n"
+        assert ran(["-t"])?.err == "ccgrep: option '-t' needs a value\n"
+        let bad = ran(["fo(o"])?
+        assert bad.code == 2
+        assert bad.err.starts_with("ccgrep: invalid pattern 'fo(o': ")
+    }
+}
+
+test "warns when a grep-style alternation finds nothing" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [human("2026-12-20T14:00:00.000Z", "hello")])?
+        let r = ran(["hello\\|bye"])?
+        assert r.code == 1
+        assert r.err == "ccgrep: no matches; '\\|' matches a literal '|' here, use '|' for alternation\n"
+        assert ran(["bye"])?.err == ""
+    }
+}
+
+const S3: str = "2222ffff-cccc-4000-8000-000000000003"
+
+/// Three sessions in two projects, one with a subagent. S2 was active last, S1 first.
+fn put_sessions() needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("$PROJ/$S1.jsonl", [
+        human("2026-12-01T09:00:00.000Z", "one"),
+        said("2026-12-01T09:01:00.000Z", "needle A"),
+        reply("2026-12-01T09:02:00.000Z", r#"{"type":"tool_use","name":"Bash","input":{"command":"needle"}}"#),
+        human("2026-12-01T09:03:00.000Z", "two"),
+        human("2026-12-01T09:04:00.000Z", "three"),
+        said("2026-12-01T09:05:00.000Z", "needle B"),
+        said("2026-12-01T09:06:00.000Z", "four"),
+        said("2026-12-01T09:07:00.000Z", "needle C, needle D"),
+    ])?
+    put("$PROJ/$S1/subagents/agent-a1.jsonl", [human("2026-12-01T09:02:30.000Z", "needle for the subagent")])?
+    put("/home/jo/.claude/projects/-home-jo-src-app--wt-x/$S2.jsonl", [
+        human("2026-12-20T23:30:00.000Z", "needle E").replace("/home/jo/src/app", "/home/jo/src/app/.wt/x"),
+    ])?
+    put("/home/jo/.claude/projects/-opt-tool/$S3.jsonl", [human("2026-12-10T12:00:00.000Z", "needle F").replace("/home/jo/src/app", "/opt/tool")])?
+}
+
+/// A machine two hours ahead of UTC, at 2026-12-21T12:00:00Z.
+layer East: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1797854400000000000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 7200 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "most recently active session first, oldest message first within it" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "needle"])?.out == "needle E\nneedle F\nneedle A\nneedle B\nneedle C, needle D\n"
+    }
+}
+
+test "headers show the real project directory and local time" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, East, std.tasks.Tasks.Deterministic } {
+        put_sessions()?
+        let out = ran(["needle [EF]"])?.out
+        assert out == "$S2  ~/src/app/.wt/x  2026-12-21 01:30  user\nneedle E\n$S3  /opt/tool  2026-12-10 14:00  user\nneedle F\n"
+    }
+}
+
+test "context counts selected messages and marks gaps like grep" {
+    provide { TestHost } {
+        put_sessions()?
+        let only = ran(["-h", "-C1", "--session", S1, "needle [AB]"])?
+        assert only.out == "one\nneedle A\ntwo\nthree\nneedle B\nfour\n"
+        assert ran(["-h", "-A", "1", "--session", S1, "needle [AC]"])?.out == "needle A\ntwo\n--\nneedle C, needle D\n"
+        assert ran(["-h", "-B1", "--session", S1, "needle"])?.out == "one\nneedle A\n--\nthree\nneedle B\nfour\nneedle C, needle D\n"
+        assert ran(["-h", "-B1", "needle [EA]"])?.out == "needle E\n--\none\nneedle A\n"
+        // Asked for but empty: a lone message still separates from the next session's.
+        put("$PROJ/lone.jsonl", [human("2026-12-02T09:00:00.000Z", "needle A")])?
+        assert ran(["-h", "-C1", "-m1", "needle [AE]"])?.out == "needle E\n--\nneedle A\n--\none\nneedle A\ntwo\n"
+        std.sys.Fs.remove("$PROJ/lone.jsonl")?
+        assert ran(["-B1", "needle A"])?.out == "$S1  ~/src/app  2026-12-01 09:00  user  (context)\none\n$S1  ~/src/app  2026-12-01 09:01  assistant\nneedle A\n"
+    }
+}
+
+test "-m limits matches per session and keeps context after the last" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "-m1", "needle"])?.out == "needle E\nneedle F\nneedle A\n"
+        assert ran(["-h", "-m1", "-A1", "--session", S1, "needle"])?.out == "needle A\ntwo\n"
+    }
+}
+
+test "-o prints each match with its session and type" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-o", "--session", S1, "needle [CD]"])?.out == "$S1:assistant:needle C\n$S1:assistant:needle D\n"
+        assert ran(["-on", "--session", S1, "needle [CD]"])?.out == "$S1:assistant:8:needle C\n$S1:assistant:8:needle D\n"
+        assert ran(["-oh", "needle [CD]"])?.out == "needle C\nneedle D\n"
+    }
+}
+
+test "--json prints the original records, context included" {
+    provide { TestHost } {
+        put_sessions()?
+        let line = human("2026-12-01T09:00:00.000Z", "one")
+        line.push(said("2026-12-01T09:01:00.000Z", "needle A"))
+        assert ran(["--json", "-B1", "needle A"])?.out == line
+        assert ran(["--json", "-o", "x"])?.code == 2
+    }
+}
+
+test "-l, -c, -q and -n" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-l", "needle [AF]"])?.out == "/home/jo/.claude/projects/-opt-tool/$S3.jsonl\n$PROJ/$S1.jsonl\n"
+        assert ran(["-c", "needle [ABF]"])?.out == "$S3:1\n$S1:2\n"
+        let quiet = ran(["-q", "needle"])?
+        assert quiet.out == "" && quiet.code == 0
+        assert ran(["-q", "zzz"])?.code == 1
+        assert ran(["-n", "needle B"])?.out == "$S1  ~/src/app  2026-12-01 09:05  assistant  line 6\nneedle B\n"
+    }
+}
+
+test "--subagents adds subagent transcripts" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["for the"])?.code == 1
+        assert ran(["--subagents", "-c", "needle [Af]"])?.out == "$S1:1\n$S1/agent-a1:1\n"
+        assert ran(["--session", "$S1/agent-a1", "-h", "needle"])?.out == "needle for the subagent\n"
+    }
+}
+
+test "the current session is skipped unless asked for" {
+    provide { TestHost } {
+        put_sessions()?
+        std.sys.Env.Test.set("CLAUDE_CODE_SESSION_ID", S2)
+        assert ran(["-h", "needle [EF]"])?.out == "needle F\n"
+        assert ran(["-h", "--include-current", "needle [EF]"])?.out == "needle E\nneedle F\n"
+        assert ran(["-h", "--session", "2222222", "needle"])?.out == "needle E\n"
+        let r = ran(["needle E"])?
+        assert r.code == 1
+        assert r.out == ""
+        assert r.err == "ccgrep: only the current session matched, and it is skipped by default; use --include-current to search it\n"
+    }
+}
+
+test "-d takes a directory, -g a glob on any part of the path" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "-d", "/home/jo/src/app", "-m1", "needle"])?.out == "needle A\n"
+        assert ran(["-h", "-d", "/opt/tool", "-d", "/home/jo/src/app/.wt/x/", "needle"])?.out == "needle E\nneedle F\n"
+        assert ran(["-h", "-g", "app", "-m1", "needle"])?.out == "needle E\nneedle A\n"
+        assert ran(["-h", "-g", "t?*l", "needle"])?.out == "needle F\n"
+        assert ran(["-h", "-g", "j?/src/app", "-m1", "needle"])?.out == "needle E\nneedle A\n"
+        assert ran(["-h", "-g", "[!a-n]pt/**", "needle"])?.out == "needle F\n"
+        let dir = ran(["-d", "/opt/nothing", "needle"])?
+        assert dir.code == 2
+        assert dir.err == "ccgrep: no transcripts for directory '/opt/nothing'; use -g GLOB to match by project name\n"
+        assert ran(["-g", "ap", "needle"])?.err == "ccgrep: no project path matches 'ap'; globs match whole path components, so try '*ap*'\n"
+    }
+}
+
+test "--session takes a unique prefix" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "--session", "2222f", "needle"])?.out == "needle F\n"
+        let many = ran(["--session", "2222", "needle"])?
+        assert many.code == 2
+        assert many.err == "ccgrep: session '2222' is ambiguous: it matches 2 sessions; use more of the ID\n"
+        let clash = ran(["--session", S3, "-d", "/home/jo/src/app", "needle"])?
+        assert clash.code == 2
+        assert clash.err == "ccgrep: no session matches every filter; --session, and -d or -g, must agree\n"
+        assert ran(["--session", "9", "needle"])?.err == "ccgrep: no session starts with '9'\n"
+    }
+}
+
+test "--since and --until bound each message in local time" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, East, std.tasks.Tasks.Deterministic } {
+        put_sessions()?
+        assert ran(["-h", "--since", "2026-12-01T11:05", "--session", S1, "needle"])?.out == "needle B\nneedle C, needle D\n"
+        assert ran(["-h", "--until", "2026-12-01 11:05", "--session", S1, "needle"])?.out == "needle A\nneedle B\n"
+        assert ran(["-h", "--since", "2026-12-01T09:05:00Z", "--until", "2026-12-01T09:05:00Z", "needle"])?.out == "needle B\n"
+        assert ran(["-h", "--since", "2026-12-21", "needle"])?.out == "needle E\n"
+        assert ran(["-h", "--until", "2026-12-20", "-m1", "needle"])?.out == "needle F\nneedle A\n"
+        assert ran(["-h", "--since", "2d", "needle"])?.out == "needle E\n"
+        assert ran(["-h", "-C5", "--since", "2026-12-01T11:06", "--session", S1, "needle"])?.out == "four\nneedle C, needle D\n"
+        let bad = ran(["--since", "last week", "needle"])?
+        assert bad.code == 2
+        assert bad.err == "ccgrep: can't read time 'last week': use 2026-12-25, 2026-12-25T14:00 or an age like 30m, 12h, 2d, 1w\n"
+        assert ran(["--since", "1d", "--until", "2d", "needle"])?.err == "ccgrep: --since is later than --until, so nothing can match\n"
+    }
+}
+
+test "a missing transcript folder is an error, not an empty result" {
+    provide { TestHost } {
+        let r = ran(["needle"])?
+        assert r.code == 2
+        assert r.err == "ccgrep: no transcripts at /home/jo/.claude/projects; set CLAUDE_CONFIG_DIR if they are elsewhere\n"
+        put("/cfg/projects/-opt-tool/$S3.jsonl", [human("2026-12-10T12:00:00.000Z", "needle")])?
+        std.sys.Env.Test.set("CLAUDE_CONFIG_DIR", "/cfg")
+        assert ran(["-h", "needle"])?.out == "needle\n"
+    }
+}
+
+test "a half-written last line is ignored" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [human("2026-12-01T09:00:00.000Z", "needle"), "{\"type\":\"user\",\"message\":{\"content\":\"needle"])?
+        assert ran(["-h", "needle"])?.out == "needle\n"
+    }
+}
+
+test "color only on a terminal" {
+    provide { TestHost } {
+        put_sessions()?
+        std.sys.Stdio.Capture.set_tty(true)
+        assert ran(["needle F"])?.out == "\x1b[1m$S3  /opt/tool  2026-12-10 12:00  user\x1b[0m\n\x1b[1;31mneedle F\x1b[0m\n"
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert ran(["-h", "needle F"])?.out == "needle F\n"
+    }
+}
+
+test "--help fits one screen" {
+    provide { TestHost } {
+        let r = ran(["--help"])?
+        assert r.code == 0
+        assert r.err == ""
+        assert r.out.starts_with("Usage: ccgrep [OPTIONS] PATTERN\n")
+        assert r.out.lines().len() <= 60
+    }
+}
+
+test "an unreadable transcript is reported and exits 2, with other matches still printed" {
+    provide { TestHost } {
+        put_sessions()?
+        // A directory in a transcript's place fails to read, whoever runs the tests.
+        std.sys.Fs.make_dir_all("$PROJ/broken.jsonl")?
+        let r = ran(["-h", "needle E"])?
+        assert r.out == "needle E\n"
+        assert r.err == "ccgrep: can't read $PROJ/broken.jsonl\n"
+        assert r.code == 2
+        assert ran(["-q", "needle E"])?.code == 0
+    }
+}
+
+test "harness notes are meta, and a forked subagent's prompt is its user text" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [rec("2026-12-01T09:00:00.000Z", r#""type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}"#)])?
+        put("$PROJ/$S1/subagents/agent-f.jsonl", [rec("2026-12-01T09:00:00.000Z", r#""type":"user","message":{"content":"<fork-boilerplate>go"}"#)])?
+        assert ran(["interrupted"])?.code == 1
+        assert ran(["-h", "-t", "meta", "interrupted"])?.out == "[Request interrupted by user]\n"
+        assert ran(["-h", "--subagents", "go"])?.out == "<fork-boilerplate>go\n"
+    }
+}

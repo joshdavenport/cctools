@@ -1,0 +1,99 @@
+namespace ccgrep
+
+/// A compiled pattern plus the cheap test that decides which records are worth decoding.
+pub struct Query { matcher: regex.Matcher, prefilter: Prefilter }
+
+@derive(Copy)
+pub struct PatternOptions { fixed: bool = false, word: bool = false, ignore_case: bool = false }
+
+/// Several patterns match when any one does. `^` and `$` match at every text line.
+pub fn Query.compile(patterns: Vec<str>, how: PatternOptions, kinds: KindSet) -> Query fails { regex.Refused } {
+    let arms = [if how.fixed { escape(p) } else { p.clone() } for p in patterns]
+    // Checked alone first, so `a)(b` can't borrow the grouping added below.
+    for arm in arms { regex.parse_runtime(arm)? }
+    let source = if arms.len() == 1 { arms[0].clone() } else { std.text.join([ "(?:$arm)" for arm in arms ], "|") }
+    let flagged = "${if how.ignore_case { "(?mi)" } else { "(?m)" }}$source"
+    let parsed = regex.parse_runtime(flagged)?
+    let prefilter = Prefilter.from_literals(parsed.info().required_literals, kinds)
+    let matcher = regex.Matcher.compile(flagged, regex.CompileOptions { word: how.word, budget: .Runtime })?
+    Query { matcher: move matcher, prefilter: move prefilter }
+}
+
+priv fn escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    let special = "\\.+*?()|[]{}^$#&-~"
+    for b in std.bytes.of_str(s) {
+        if std.bytes.find_byte(special, 0, special.len(), b) < special.len() { out.push_byte('\\') }
+        out.push_byte(b)
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Finds the next place in raw JSONL that could belong to a match, without decoding any JSON.
+///
+/// The regex names literals of which every match contains at least one. Each is cut down to its
+/// longest run of bytes sure to appear in the file as itself: see [[plain_run]].
+pub enum Prefilter {
+    /// Nothing usable: every record is a candidate.
+    Off,
+    One { needle: Vec<u8> },
+    OneFolded { needle: Vec<u8>, pair: regex.FastIcasePair },
+    Any { literals: regex.Teddy },
+}
+
+priv fn Prefilter.from_literals(literals: Vec<regex.RequiredLiteral>, kinds: KindSet) -> Prefilter {
+    let runs: Vec<str> = []
+    let folded = false
+    for l in literals {
+        let run = plain_run(l.text, kinds.contains(.ToolUse))
+        if run.is_empty() { return .Off }
+        runs.push(run)
+        folded = folded || l.fold
+    }
+    if runs.is_empty() { return .Off }
+    if runs.len() > 1 {
+        return match regex.Teddy.from_strs(runs, folded) {
+            .Some(t) => .Any { literals: move t },
+            .None => .Off,
+        }
+    }
+    if folded {
+        let needle = std.bytes.of_str(std.text.ascii_lower_str(runs[0]))
+        let pair = regex.fast_icase_pair_new(needle)
+        return .OneFolded { needle: move needle, pair }
+    }
+    .One { needle: std.bytes.of_str(runs[0]) }
+}
+
+/// The longest run of `s` that every match has in the raw file: JSON never escapes these bytes.
+///
+/// Tool input is printed as `key: value`, and that `: ` isn't in the file. With tool input in
+/// play a run therefore stops at `:`, and leaves out a leading space that could belong to it.
+priv fn plain_run(s: str, tool_input: bool) -> str {
+    let d: [u8] = s
+    let best: (u64, u64) = (0, 0)
+    let from = 0
+    for i in 0..=d.len() {
+        let stop = i == d.len() || d[i] < ' ' || d[i] == '"' || d[i] == '\\' || d[i] == 127 || (tool_input && d[i] == ':')
+        if !stop { continue }
+        if tool_input && from < i && d[from] == ' ' { from += 1 }
+        if i - from > best.1 - best.0 { best = (from, i) }
+        from = i + 1
+    }
+    s[best.0..best.1].clone()
+}
+
+/// The first candidate offset at or after `from`, or `d.len()`.
+pub fn Prefilter.next(p: Prefilter, d: [u8], from: u64) -> u64 {
+    match p {
+        .Off => from,
+        .One { needle } => std.bytes.find(d, from, d.len(), needle),
+        .OneFolded { needle, pair } => {
+            if d.len() < needle.len() { return d.len() }
+            let starts = d.len() - needle.len() + 1
+            let at = regex.fast_icase_find_from(d, from, starts, needle, pair)
+            if at >= starts { d.len() } else { at }
+        }
+        .Any { literals } => literals.find_candidate_at(d, from),
+    }
+}

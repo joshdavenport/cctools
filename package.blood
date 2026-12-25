@@ -1,0 +1,6 @@
+Package {
+    name: "ccgrep"
+    version: "0.1.0"
+    entry: "ccgrep.main"
+    deps: [Dep { name: "regex", source: .Blood }]
+}

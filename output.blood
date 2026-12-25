@@ -1,0 +1,68 @@
+namespace ccgrep
+
+/// How results are written.
+@derive(Copy, Eq)
+pub enum Mode { Messages, OnlyMatching, Json, Paths, Counts, Quiet }
+
+@derive(Copy)
+pub struct Style { mode: Mode = .Messages, headers: bool = true, line_numbers: bool = false, context: bool = false, color: bool = false }
+
+/// Where a transcript's results came from, as the header shows it.
+pub struct Source { label: str, project: str, path: str }
+
+priv const BOLD: str = "\x1b[1m"
+priv const MATCH: str = "\x1b[1;31m"
+priv const DIM: str = "\x1b[2m"
+priv const RESET: str = "\x1b[0m"
+
+pub fn write_found(mut out: std.bytes.Bytes, src: Source, found: Found, style: Style, first: bool) needs { std.sys.Clock } {
+    match style.mode {
+        .Quiet => (),
+        .Paths => push_line(mut out, src.path),
+        .Counts => push_line(mut out, if style.headers { "${src.label}:${found.matches}" } else { "${found.matches}" }),
+        .Json => for h in found.hits { push_line(mut out, h.text.view_of()) },
+        .OnlyMatching => for h in found.hits { if h.matched { write_spans(mut out, src, h, style) } },
+        .Messages => {
+            for i in 0..found.hits.len() {
+                let h: view Hit = found.hits[i]
+                if h.gap || (i == 0 && !first && style.context) { push_line(mut out, "--") }
+                if style.headers { write_header(mut out, src, h, style) }
+                write_text(mut out, h, style)
+            }
+        }
+    }
+}
+
+priv fn write_header(mut out: std.bytes.Bytes, src: Source, h: Hit, style: Style) needs { std.sys.Clock } {
+    let head = "${src.label}  ${src.project}  ${local_time(h.ts)}  ${h.kind.name()}"
+    if style.line_numbers { head.push("  line ${h.line}") }
+    if !h.matched { head.push("  (context)") }
+    push_line(mut out, if style.color { "${if h.matched { BOLD } else { DIM }}$head$RESET" } else { head })
+}
+
+priv fn write_text(mut out: std.bytes.Bytes, h: Hit, style: Style) {
+    let d = h.text.view_of()
+    let at = 0
+    for s in h.spans {
+        out.push_bytes(d[at..s.lo])
+        out.push_str(MATCH)
+        out.push_bytes(d[s.lo..s.hi])
+        out.push_str(RESET)
+        at = s.hi
+    }
+    push_line(mut out, d[at..])
+}
+
+priv fn write_spans(mut out: std.bytes.Bytes, src: Source, h: Hit, style: Style) {
+    let d = h.text.view_of()
+    let prefix = if !style.headers { "" } else if style.line_numbers { "${src.label}:${h.kind.name()}:${h.line}:" } else { "${src.label}:${h.kind.name()}:" }
+    for s in h.spans {
+        out.push_str(prefix)
+        push_line(mut out, d[s.lo..s.hi])
+    }
+}
+
+priv fn push_line(mut out: std.bytes.Bytes, line: [u8]) {
+    out.push_bytes(line)
+    if !line.ends_with("\n") { out.push_byte('\n') }
+}

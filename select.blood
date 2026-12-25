@@ -1,0 +1,96 @@
+namespace ccgrep
+
+/// Keeps the transcripts that `--session`, `--dir` and `--glob` ask for. A filter that matches
+/// nothing is a mistake to report, so it can't be read as "no results".
+pub fn select_transcripts(move all: Vec<Transcript>, o: Options) -> Vec<Transcript> needs { std.sys.Fs } fails { Usage } {
+    for prefix in o.sessions { check_session(all, prefix)? }
+    let folders: Option<std.Set<str>> = if o.dirs.is_empty() && o.globs.is_empty() { .None } else { .Some(select_folders(all, o)?) }
+    all.retain { t =>
+        let wanted = if o.sessions.is_empty() { true } else { any_session(t, o) }
+        wanted && (if folders is .Some(f) { f.contains(t.folder) } else { true })
+    }
+    if all.is_empty() && !o.sessions.is_empty() && folders.is_some() {
+        fail Usage { message: "no session matches every filter; --session, and -d or -g, must agree" }
+    }
+    all
+}
+
+/// `--session ID/agent-X` names one subagent, whether or not `--subagents` is on.
+priv fn any_session(t: Transcript, o: Options) -> bool {
+    for prefix in o.sessions {
+        if t.label().starts_with(prefix) && (t.agent.is_empty() || o.subagents || prefix.contains("/")) { return true }
+    }
+    false
+}
+
+priv fn check_session(all: Vec<Transcript>, prefix: str) fails { Usage } {
+    let matched = std.Set.new<str>()
+    for t in all {
+        if t.label().starts_with(prefix) { matched.insert(t.session.clone()) }
+    }
+    if matched.len() == 0 { fail Usage { message: "no session starts with '$prefix'" } }
+    if matched.len() > 1 { fail Usage { message: "session '$prefix' is ambiguous: it matches ${matched.len()} sessions; use more of the ID" } }
+}
+
+priv fn select_folders(all: Vec<Transcript>, o: Options) -> std.Set<str> needs { std.sys.Fs } fails { Usage } {
+    let folders = std.Set.new<str>()
+    for t in all { folders.insert(t.folder.clone()) }
+    let out = std.Set.new<str>()
+    for dir in o.dirs {
+        let (real, given) = (std.sys.Fs.resolve(dir) ?? absolute(dir), absolute(dir))
+        let any = false
+        for f in folders.items_view() {
+            if folder_holds(f, real) || folder_holds(f, given) {
+                any = true
+                out.insert(f.clone())
+            }
+        }
+        if !any { fail Usage { message: "no transcripts for directory '$dir'; use -g GLOB to match by project name" } }
+    }
+    if o.globs.is_empty() { return out }
+    let paths = [(f.clone(), project_dir(f, all)) for f in folders.items_view()]
+    for glob in o.globs {
+        let m = compile_glob(glob)?
+        let any = false
+        for p in paths {
+            if regex.is_match(m, p.1) {
+                any = true
+                out.insert(p.0.clone())
+            }
+        }
+        if !any { fail Usage { message: "no project path matches '$glob'; globs match whole path components, so try '*$glob*'" } }
+    }
+    out
+}
+
+/// `dir` made absolute without following links, for directories that no longer exist.
+pub fn absolute(dir: str) -> str needs { std.sys.Fs } {
+    let full = if dir.starts_with("/") { dir.clone() } else { std.path.join(std.sys.Fs.resolve(".") ?? "/", dir) }
+    let clean = std.path.normalize(full)
+    if clean.len() > 1 && clean.ends_with("/") { clean[..clean.len() - 1].clone() } else { clean }
+}
+
+/// A glob matches any run of whole path components, so `app` and `src/app` both find
+/// `/home/jo/src/app`. `*` and `?` stay inside one component, `**` crosses them.
+priv fn compile_glob(glob: str) -> regex.Matcher fails { Usage } {
+    let source = std.text.join([escape_glob_part(part) for part in glob.split("**")], ".*")
+    try { regex.Matcher.compile("(?:^|/)(?:$source)(?:/|$$)", regex.CompileOptions { budget: .Runtime })? } catch {
+        regex.Refused { why, .. } => fail Usage { message: "invalid glob '$glob': $why" }
+    }
+}
+
+/// `[...]` classes mean the same in both, apart from `[!`.
+priv fn escape_glob_part(part: str) -> str {
+    let open = part.find("[") ?? part.len()
+    let close = part.find_from("]", open) ?? part.len()
+    if open < close && close < part.len() {
+        let class = part[open + 1..close].clone()
+        let negated = class.starts_with("!")
+        let inner = if negated { "^${class[1..]}" } else { class }
+        let (head, rest) = (part[..open].clone(), part[close + 1..].clone())
+        return "${escape_wild(head)}[$inner]${escape_glob_part(rest)}"
+    }
+    escape_wild(part)
+}
+
+priv fn escape_wild(s: str) -> str { escape(s).replace("\\*", "[^/]*").replace("\\?", "[^/]") }

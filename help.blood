@@ -1,0 +1,52 @@
+namespace ccgrep
+
+priv const HELP: str = r#"Usage: ccgrep [OPTIONS] PATTERN
+
+Search Claude Code transcripts, from any directory. By default it searches what people and
+Claude wrote, in every project, and prints each matching message in full under a header:
+
+  SESSION-ID  PROJECT  DATE TIME  TYPE
+
+Patterns are ripgrep-style regexes and case-sensitive. ^ and $ match at every line of a message.
+
+Pattern:
+  -e PATTERN       Pattern to find; repeat to match any of several
+  -i               Ignore case
+  -F               Treat patterns as plain text
+  -w               Match whole words only
+
+What to search:
+  -t TYPES         Search only these types (comma list, replaces the default)
+  -T TYPES         Leave these types out
+                     user, assistant, thinking, tool-use, tool-result, system, meta
+                     default (user,assistant), all
+  --subagents      Search subagent transcripts too
+  --include-current  Search the session running this command, skipped by default
+
+Which sessions:
+  -d DIR           Sessions started in this directory (-d . for here)
+  -g GLOB          Projects with a path component matching GLOB, e.g. -g 'shop*'
+                     -d and -g can repeat and combine; any one of them may match
+  --session ID     One session, by ID or unique prefix
+  --since TIME     Messages from TIME on: 2026-12-25, 2026-12-25T14:00, 30m, 12h, 2d, 1w
+  --until TIME     Messages up to TIME, inclusive
+
+Output:
+  -A, -B, -C NUM   Show NUM messages after, before or around each match
+  -m NUM           Stop after NUM matching messages per session
+  -o               Print only the matching text, as SESSION-ID:TYPE:TEXT
+  -l               Print only the paths of matching transcripts
+  -c               Print the number of matching messages per session
+  -n               Add the message's line number in the JSONL file
+  -h               Leave out headers and prefixes
+  -q               Print nothing; use the exit code
+  --json           Print the original JSONL records
+
+Exit status: 0 if anything matched, 1 if nothing did, 2 on an error.
+
+Examples:
+  ccgrep -i 'rate limit' --since 1w
+  ccgrep -d . -t tool-use 'git push'          Commands Claude ran in this project
+  ccgrep -C1 -t default,tool-result 'ENOENT'  With the message either side
+  ccgrep -o '.{0,80}deadlock.{0,80}'          Short excerpts from long messages
+"#

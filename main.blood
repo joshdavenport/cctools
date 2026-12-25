@@ -1,0 +1,123 @@
+namespace ccgrep
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    try { run_search(args)? } catch {
+        Usage { message } => {
+            std.sys.Stdio.eprintln("ccgrep: $message")
+            2
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("ccgrep: can't read or write $path")
+            2
+        }
+    }
+}
+
+priv struct Searched { source: Transcript, found: Found }
+
+priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Usage, std.sys.IoError } {
+    let o = parse_args(args)?
+    if o.help {
+        std.sys.Stdio.write_out(HELP)?
+        return 0
+    }
+    let query = compile(o)?
+    let sel = Selection {
+        kinds: o.kinds,
+        since: if o.since.is_empty() { "" } else { parse_when(o.since, .Start)? },
+        until: if o.until.is_empty() { "" } else { parse_when(o.until, .End)? },
+    }
+    if !sel.since.is_empty() && !sel.until.is_empty() && sel.since.cmp(sel.until) is .Greater {
+        fail Usage { message: "--since is later than --until, so nothing can match" }
+    }
+    let style = Style { color: std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(), context: o.before + o.after > 0, ..o.style }
+    let want: Want = match style.mode {
+        .Quiet | .Paths | .Counts => .Count,
+        .Json => .Raw,
+        .OnlyMatching => .Spans,
+        .Messages => if style.color { .Spans } else { .Text },
+    }
+    let reach = Reach { before: o.before, after: o.after, max: o.max, want }
+    let root = absolute(projects_root())
+    let listing = try { list_transcripts(root, o.subagents || o.sessions.any { s => s.contains("/") })? } catch {
+        std.sys.IoError { .. } => fail Usage { message: "no transcripts at $root; set CLAUDE_CONFIG_DIR if they are elsewhere" }
+    }
+    let Listing { transcripts: all, unreadable } = move listing
+    let transcripts = select_transcripts(move all, o)?
+    // An agent searching its own history would otherwise find the request that made it search.
+    let current = if o.include_current || !o.sessions.is_empty() { "" } else { std.sys.Env.var("CLAUDE_CODE_SESSION_ID") ?? "" }
+    let Results { found: results, unreadable: unread } = search_all([t.clone() for t in transcripts if t.session != current], query, sel, reach)
+    unreadable.append_move(move unread)
+    for path in unreadable { std.sys.Stdio.eprintln("ccgrep: can't read $path") }
+    if results.is_empty() {
+        let own = [t.clone() for t in transcripts if t.session == current]
+        if !search_all(own, query, sel, Reach { want: .Count, max: .Some(1) }).found.is_empty() {
+            std.sys.Stdio.eprintln("ccgrep: only the current session matched, and it is skipped by default; use --include-current to search it")
+        } else if !o.how.fixed && o.patterns.any({ p => p.contains("\\|") }) {
+            // GNU grep reads that as alternation, so an agent may expect it here.
+            std.sys.Stdio.eprintln("ccgrep: no matches; '\\|' matches a literal '|' here, use '|' for alternation")
+        }
+        return if unreadable.is_empty() { 1 } else { 2 }
+    }
+    let out = std.bytes.Bytes.new()
+    let home = std.sys.home_dir() ?? ""
+    for i in 0..results.len() {
+        let r: view Searched = results[i]
+        // Only headers name the project, and finding its name means reading a file.
+        let project = if style.mode == .Messages && style.headers { shorten(project_dir(r.source.folder, transcripts), home) } else { "" }
+        write_found(mut out, Source { label: r.source.label(), project, path: r.source.path.clone() }, r.found, style, i == 0)
+    }
+    std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
+    // As grep does: an unread file is an error even when others matched, unless `-q` got its answer.
+    if unreadable.is_empty() || style.mode == .Quiet { 0 } else { 2 }
+}
+
+priv fn shorten(dir: str, home: str) -> str {
+    if !home.is_empty() && dir.starts_with("$home/") { "~${dir[home.len()..]}" } else { dir.clone() }
+}
+
+priv fn compile(o: Options) -> Query fails { Usage } {
+    try { Query.compile(o.patterns, o.how, o.kinds)? } catch {
+        regex.Refused { why, .. } => fail Usage { message: "invalid pattern '${std.text.join(o.patterns, "', '")}': $why" }
+    }
+}
+
+priv struct Results { found: Vec<Searched> = [], unreadable: Vec<str> = [] }
+
+priv enum Outcome { Matched { found: Found }, Nothing, Unreadable }
+
+/// Searches every transcript in parallel. Most recently active first, then by path.
+priv fn search_all(transcripts: Vec<Transcript>, query: Query, sel: Selection, reach: Reach) -> Results needs { std.sys.Fs, std.tasks.Tasks } {
+    let outcomes = std.tasks.par_map_dynamic(transcripts.view_of(), 1) { t => search_file(t.path, query, sel, reach) }
+    let out = Results {}
+    let i = 0
+    for outcome in move outcomes {
+        match move outcome {
+            .Matched { found } => out.found.push(Searched { source: transcripts[i].clone(), found: move found }),
+            .Nothing => (),
+            .Unreadable => out.unreadable.push(transcripts[i].path.clone()),
+        }
+        i += 1
+    }
+    out.found.sort_by { (a: Searched, b: Searched) -> Ordering =>
+        let newest = b.found.last_active.cmp(a.found.last_active)
+        if newest is .Equal { a.source.path.cmp(b.source.path) } else { newest }
+    }
+    out
+}
+
+priv fn search_file(path: str, query: Query, sel: Selection, reach: Reach) -> Outcome needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut data)? } catch {
+        // Deleted since it was listed: nothing to find.
+        std.sys.IoError { kind, .. } => return if kind == .NotFound { .Nothing } else { .Unreadable }
+    }
+    match search(data.view_of(), query, sel, reach) {
+        .Some(found) => .Matched { found: move found },
+        .None => .Nothing,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { run(std.os.args()) }
+}
