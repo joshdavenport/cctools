@@ -5,22 +5,22 @@ pub struct Content {
     /// The kind of the record's plain text.
     priv author: Kind = .Meta,
     priv value: std.json.Cursor = std.json.Cursor.new(""),
-    priv left: Left = .Nothing,
+    priv unread: Unread = .Nothing,
     /// The API message, for a record from Claude.
     priv reply: Option<std.json.Cursor> = .None,
 }
 
 @derive(Copy, Eq)
-priv enum Left { Nothing, Text, Items }
+priv enum Unread { Nothing, Text, Items }
 
 /// `value` is a bare string, or an array of strings and block objects.
 priv fn content_of(value: std.json.Cursor, author: Kind) -> Content fails { std.json.Bad } {
-    let left: Left = match value.kind()? {
+    let unread: Unread = match value.kind()? {
         .Str => .Text,
         .Array => .Items,
         .Null | .Bool | .Number | .Object => .Nothing,
     }
-    Content { author, value, left }
+    Content { author, value, unread }
 }
 
 /// The ID shared by every record of one reply from Claude, or `""` if it isn't from Claude.
@@ -30,13 +30,13 @@ pub fn Content.reply_id(c: Content) -> str fails { std.json.Bad } {
 
 /// The next block, in the record's order. Images and other blocks of no [[Kind]] are passed over.
 pub fn Content.next_block(mut c: Content) -> Option<Block> fails { std.json.Bad } {
-    if c.left == .Text {
-        c.left = .Nothing
+    if c.unread == .Text {
+        c.unread = .Nothing
         return .Some(Block { kind: c.author, value: c.value })
     }
-    while c.left == .Items {
+    while c.unread == .Items {
         let .Some(item) = c.value.next_elem()? else {
-            c.left = .Nothing
+            c.unread = .Nothing
             break
         }
         let block = block_of(item, c.author)?
@@ -47,7 +47,7 @@ pub fn Content.next_block(mut c: Content) -> Option<Block> fails { std.json.Bad 
 
 @derive(Copy)
 pub struct Block {
-    kind: Kind,
+    pub kind: Kind,
     /// The block's object, or a bare string of text.
     priv value: std.json.Cursor,
 }
@@ -90,22 +90,22 @@ pub fn Block.push_text(b: Block, mut text: std.bytes.Bytes) fails { std.json.Bad
             push_input(b.value.field("input")?, "", mut text)?
         }
         .ToolResult => if b.value.opt_field("content")? is .Some(value) {
-            let parts = content_of(value, .ToolResult)?
-            while parts.next_block()? is .Some(part) {
-                if part.kind == .ToolResult { push_line(part.string("text")?, mut text)? }
-            }
+            // Whatever a result holds is part of it, so the kinds inside don't matter.
+            let parts = content_of(value, .Meta)?
+            while parts.next_block()? is .Some(part) { part.push_text(mut text)? }
         },
-        .Thinking => push_line(b.string("thinking")?, mut text)?,
-        .User | .Assistant | .System | .Meta => push_line(b.string("text")?, mut text)?,
+        .Thinking => push_line(b.text_in("thinking")?, mut text)?,
+        .User | .Assistant | .System | .Meta => push_line(b.text_in("text")?, mut text)?,
     }
 }
 
-priv fn Block.string(b: Block, key: str) -> std.json.Cursor fails { std.json.Bad } {
+/// The text itself, which is under `key` unless the block is a bare string.
+priv fn Block.text_in(b: Block, key: str) -> std.json.Cursor fails { std.json.Bad } {
     if b.value.kind()? == .Object { b.value.field(key)? } else { b.value }
 }
 
 /// Nested values print under their own nearest key, so all text but the `: ` comes from the
-/// record. `ccgrep` relies on that to pass over records that can't match without decoding them.
+/// record. `plain_run` in `ccgrep` relies on that to pass over records that can't match.
 priv fn push_input(value: std.json.Cursor, key: str, mut text: std.bytes.Bytes) fails { std.json.Bad } {
     match value.kind()? {
         .Object => {

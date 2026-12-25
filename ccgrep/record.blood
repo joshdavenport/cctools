@@ -3,8 +3,6 @@ namespace ccgrep
 @derive(Copy, Eq)
 pub struct KindSet { bits: u64 = 0 }
 
-priv const ALL_BITS: u64 = 127
-
 priv fn bit_of(k: transcript.Kind) -> u64 {
     match k {
         .User => 1,
@@ -21,9 +19,13 @@ pub fn KindSet.contains(s: KindSet, k: transcript.Kind) -> bool { s.bits & bit_o
 pub fn KindSet.with(s: KindSet, k: transcript.Kind) -> KindSet { KindSet { bits: s.bits | bit_of(k) } }
 pub fn KindSet.is_empty(s: KindSet) -> bool { s.bits == 0 }
 pub fn KindSet.union(a: KindSet, b: KindSet) -> KindSet { KindSet { bits: a.bits | b.bits } }
-pub fn KindSet.minus(a: KindSet, b: KindSet) -> KindSet { KindSet { bits: a.bits & (ALL_BITS ^ b.bits) } }
+pub fn KindSet.minus(a: KindSet, b: KindSet) -> KindSet { KindSet { bits: a.bits ^ (a.bits & b.bits) } }
 pub fn KindSet.chat() -> KindSet { KindSet {}.with(.User).with(.Assistant) }
-pub fn KindSet.all() -> KindSet { KindSet { bits: ALL_BITS } }
+pub fn KindSet.all() -> KindSet {
+    let set = KindSet {}
+    for k in transcript.KINDS { set = set.with(k) }
+    set
+}
 
 /// Which messages exist as far as a search is concerned. Matching and context both obey it.
 /// Bounds are inclusive and in the form of [[transcript.Record]]'s `ts`; empty means unbounded.
@@ -33,7 +35,7 @@ priv fn Selection.covers(s: Selection, ts: [u8]) -> bool {
     (s.since.is_empty() || !(std.bytes.cmp(ts, s.since) is .Less)) && (s.until.is_empty() || !(std.bytes.cmp(ts, s.until) is .Greater))
 }
 
-/// A record as one piece of text. `kind` is that of the first block taken.
+/// Describes a record whose text has been read. `kind` is that of the first block taken.
 pub struct Message { kind: transcript.Kind, ts: str, id: str }
 
 /// Reads one JSONL record, leaving its selected text in `text`. `None` when the record is
@@ -62,7 +64,7 @@ pub struct Links { reply: str = "", calls: Vec<str> = [], answers: Vec<str> = []
 
 /// A record's links; none if it has no message or isn't valid JSON.
 pub fn read_links(line: [u8]) -> Links {
-    // Quotes inside JSON text are escaped, so this passes over no record that has the key.
+    // Much cheaper than parsing, and most records have none.
     if std.bytes.find(line, 0, line.len(), "\"message\"") == line.len() { return Links {} }
     try { links_of(line)? } catch { std.json.Bad { .. } => Links {} }
 }

@@ -3,9 +3,10 @@ namespace transcript
 /// One JSONL record. Its content isn't decoded until asked for, so a record can be passed over
 /// cheaply.
 pub struct Record {
-    id: str = "",
+    pub id: str = "",
     /// When it was written, as `2026-12-20T14:02:00.000Z`. Sorts as text.
-    ts: str = "",
+    pub ts: str = "",
+    /// Its `type`.
     priv what: str = "",
     /// Marked as text the harness added.
     priv flagged: bool = false,
@@ -28,7 +29,7 @@ pub fn Record.read(line: [u8]) -> Record fails { std.json.Bad } {
         } else if std.json.key_eq(f.key_raw, "isMeta") || std.json.key_eq(f.key_raw, "isCompactSummary") {
             r.flagged = r.flagged || f.value.as_bool()?
         } else if std.json.key_eq(f.key_raw, "origin") && f.value.kind()? != .Null {
-            r.human = .Some(is_human(f.value)?)
+            r.human = .Some(is_human(f.value) ?? false)
         }
     }
     r

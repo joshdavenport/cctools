@@ -4,7 +4,8 @@ namespace transcript
 @derive(Copy, Eq)
 pub enum Kind { User, Assistant, Thinking, ToolUse, ToolResult, System, Meta }
 
-priv const KINDS: [Kind; 7] = [.User, .Assistant, .Thinking, .ToolUse, .ToolResult, .System, .Meta]
+/// Every kind.
+pub const KINDS: [Kind; 7] = [.User, .Assistant, .Thinking, .ToolUse, .ToolResult, .System, .Meta]
 
 pub fn Kind.name(k: Kind) -> str {
     match k {
