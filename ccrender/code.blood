@@ -4,11 +4,7 @@ namespace ccrender
 /// the opening fence, which starts with the language. Code in a language `syntax` doesn't know is
 /// plain.
 pub fn write_code(mut page: Page, info: str, code: str, base: Style) {
-    if !info.is_empty() {
-        let label = Styled {}
-        label.push(info, DIM)
-        page.text(label)
-    }
+    if !info.is_empty() { page.label(info, DIM) }
     page.enter("  ", true)
     let lexer = syntax.start(language(info))
     let spans: Vec<syntax.Span> = []

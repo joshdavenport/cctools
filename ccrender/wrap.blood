@@ -7,19 +7,24 @@ pub struct Row { start: u64, end: u64 }
 /// The rows `text` takes up when wrapped to `width` columns, without the spaces they break at.
 /// It breaks at spaces, and beside wide characters such as Chinese ones, which are written
 /// without spaces. A longer word, such as a link, keeps a row to itself, so it can be copied.
-pub fn wrap(text: str, width: u64) -> Vec<Row> {
+pub fn wrap(text: str, width: u64) -> Vec<Row> { wrap_lines(text, width, false) }
+
+/// [[wrap]], but a word longer than the width is split, so that no row is wider than it.
+pub fn wrap_all(text: str, width: u64) -> Vec<Row> { wrap_lines(text, width, true) }
+
+priv fn wrap_lines(text: str, width: u64, split_words: bool) -> Vec<Row> {
     let rows: Vec<Row> = []
     let start = 0
     loop {
         let end = std.bytes.find_byte(text, start, text.len(), '\n')
-        wrap_line(mut rows, text, start, end, width)
+        wrap_line(mut rows, text, start, end, width, split_words)
         if end == text.len() { break }
         start = end + 1
     }
     rows
 }
 
-priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u64) {
+priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u64, split_words: bool) {
     let from = start
     // The last place the row can end, and where the next would start. None yet if equal to `from`.
     let cut = from
@@ -50,6 +55,14 @@ priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u6
                 cut = from
                 used = text.str_width_range(from, at)
             }
+            if split_words && used + c.width > width && at > from {
+                // Only indentation is left out: it can be wider than the row by itself.
+                if !indented { rows.push(Row { start: from, end: at }) }
+                from = at
+                cut = from
+                resume = from
+                used = 0
+            }
             indented = false
             after_wide = is_wide
         }
@@ -58,6 +71,23 @@ priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u6
         at = c.end
     }
     rows.push(Row { start: from, end: from + text[from..end].trim_end().len() })
+}
+
+/// `text` on one line of up to `width` columns, ending in `…` if that isn't all of it.
+pub fn one_line(text: str, width: u64) -> str {
+    let line = std.text.join(std.text.split_whitespace(text), " ")
+    // Where the text ends if it has to make room for the `…`.
+    let cut = 0
+    let used = 0
+    let at = 0
+    while at < line.len() {
+        let c = line.cluster_at(at)
+        used += c.width
+        if used > width { return "${line[..cut]}…" }
+        if used < width { cut = c.end }
+        at = c.end
+    }
+    line
 }
 
 /// The columns the widest row takes up.

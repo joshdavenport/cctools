@@ -1,10 +1,12 @@
 namespace ccrender
 
 /// How the terminal output looks.
-pub struct Layout { width: u64, color: bool, fields: Fields, home: str }
+pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64>, home: str }
 
 priv const PERSON: Style = Style { bold: true, hue: .Cyan }
 priv const CLAUDE: Style = Style { bold: true, hue: .Magenta }
+priv const OTHER: Style = Style { bold: true }
+pub const FAILED: Style = Style { bold: true, hue: .Red }
 priv const TITLE: Style = Style { bold: true }
 
 pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std.sys.Clock } {
@@ -14,7 +16,7 @@ pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std
         for m in session.messages {
             out.push("\n")
             write_name(mut out, m, layout)
-            write_texts(mut out, m, layout)
+            out.push(blocks_of(m, layout))
         }
     }
 }
@@ -47,6 +49,10 @@ priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clo
         .Person => ("You", PERSON),
         .Claude => ("Claude", CLAUDE),
         .Prompt => ("Prompt", PERSON),
+        .Harness => ("Added by Claude Code", OTHER),
+        .System => ("System prompt", OTHER),
+        .Tool => ("Tool result", OTHER),
+        .FailedTool => ("Failed tool result", FAILED),
     }
     let origin: Vec<str> = []
     if layout.fields.time && !m.ts.is_empty() { origin.push(transcript.local_time(m.ts, "%H:%M")) }
@@ -78,11 +84,36 @@ priv fn write_stacked(mut out: str, details: [str], layout: Layout) {
     }
 }
 
-priv fn write_texts(mut out: str, m: Message, layout: Layout) {
-    for i in 0..m.texts.len() {
-        if i > 0 { out.push("\n") }
-        write_markdown(mut out, m.texts[i], layout.width, layout.color)
+/// Everything a message says and does.
+priv fn blocks_of(m: Message, layout: Layout) -> str {
+    let page = Page.new(layout.width, layout.color)
+    let after_short = false
+    for b in m.blocks {
+        let short = layout.show.is_short(b.kind) && (b.output.is_none() || layout.show.is_short(.ToolResult))
+        // Short blocks have no blank lines between them.
+        if !(short && after_short) { page.block() }
+        after_short = short
+        match b.kind {
+            .User | .Assistant | .System | .Meta => {
+                if short { page.one_row(Styled {}, b.text, PLAIN) } else { page = write_markdown(move page, b.text, PLAIN) }
+            }
+            .Thinking => {
+                let label = Styled {}
+                label.push("Thinking", DIM)
+                if short {
+                    label.push("  ", DIM)
+                    page.one_row(move label, b.text, DIM)
+                } else {
+                    page.row(label)
+                    page.enter("  ", false)
+                    page = write_markdown(move page, b.text, DIM)
+                    page.leave()
+                }
+            }
+            .ToolUse | .ToolResult => write_tool(mut page, b, layout),
+        }
     }
+    move page.out
 }
 
 priv fn write_line(mut out: str, text: str, style: Style, layout: Layout) {
@@ -91,7 +122,7 @@ priv fn write_line(mut out: str, text: str, style: Style, layout: Layout) {
 }
 
 /// A rounded count: `850`, `212k`, `1.2M`.
-priv fn short_count(n: u64) -> str {
+pub fn short_count(n: u64) -> str {
     if n < 1000 { return "$n" }
     // From here up, rounding would give `1000k`.
     if n < 999_500 { return "${(n + 500) / 1000}k" }

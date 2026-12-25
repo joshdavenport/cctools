@@ -47,19 +47,35 @@ pub fn Content.context_tokens(c: Content) -> u64 fails { std.json.Bad } {
     total
 }
 
-/// The next block, in the record's order. Images and other blocks of no [[Kind]] are passed over.
+/// One thing in a record's content.
+pub enum Item {
+    Block(Block),
+    Image(Image),
+    /// A tool that a search for tools found, by name.
+    FoundTool(str),
+}
+
+/// The next block, in the record's order. Whatever else [[Content.next_item]] gives is passed over.
 pub fn Content.next_block(mut c: Content) -> Option<Block> fails { std.json.Bad } {
+    while c.next_item()? is .Some(item) {
+        if item is .Block(block) { return .Some(block) }
+    }
+    .None
+}
+
+/// The next block, image or found tool, in the record's order. Anything else is passed over.
+pub fn Content.next_item(mut c: Content) -> Option<Item> fails { std.json.Bad } {
     if c.unread == .Text {
         c.unread = .Nothing
-        return .Some(Block { kind: c.author, value: c.value })
+        return .Some(.Block(Block { kind: c.author, value: c.value }))
     }
     while c.unread == .Items {
-        let .Some(item) = c.value.next_elem()? else {
+        let .Some(value) = c.value.next_elem()? else {
             c.unread = .Nothing
             break
         }
-        let block = block_of(item, c.author)?
-        if block.is_some() { return block }
+        let item = item_of(value, c.author)?
+        if item.is_some() { return item }
     }
     .None
 }
@@ -71,24 +87,48 @@ pub struct Block {
     priv value: std.json.Cursor,
 }
 
-priv fn block_of(item: std.json.Cursor, author: Kind) -> Option<Block> fails { std.json.Bad } {
-    match item.kind()? {
-        .Str => return .Some(Block { kind: author, value: item }),
+@derive(Copy)
+pub struct Image {
+    /// The kind of the text beside it.
+    pub kind: Kind,
+    priv value: std.json.Cursor,
+}
+
+priv fn item_of(value: std.json.Cursor, author: Kind) -> Option<Item> fails { std.json.Bad } {
+    match value.kind()? {
+        .Str => return .Some(.Block(Block { kind: author, value })),
         .Object => (),
         .Null | .Bool | .Number | .Array => return .None,
     }
-    let what = item.str_or("type", "")?
+    let what = value.str_or("type", "")?
     if what == "text" {
-        .Some(Block { kind: author, value: item })
+        .Some(.Block(Block { kind: author, value }))
     } else if what == "thinking" {
-        .Some(Block { kind: .Thinking, value: item })
+        .Some(.Block(Block { kind: .Thinking, value }))
     } else if what == "tool_use" {
-        .Some(Block { kind: .ToolUse, value: item })
+        .Some(.Block(Block { kind: .ToolUse, value }))
     } else if what == "tool_result" {
-        .Some(Block { kind: .ToolResult, value: item })
+        .Some(.Block(Block { kind: .ToolResult, value }))
+    } else if what == "image" {
+        .Some(.Image(Image { kind: author, value }))
+    } else if what == "tool_reference" {
+        .Some(.FoundTool(value.str_or("tool_name", "")?))
     } else {
         .None
     }
+}
+
+/// Its format, such as `image/png`, or `""` if the record doesn't say.
+pub fn Image.media_type(i: Image) -> str fails { std.json.Bad } {
+    if i.value.opt_field("source")? is .Some(source) { source.str_or("media_type", "")? } else { "" }
+}
+
+/// Its size in bytes, or 0 if the record doesn't hold the image itself.
+pub fn Image.size(i: Image) -> u64 fails { std.json.Bad } {
+    let .Some(source) = i.value.opt_field("source")? else { return 0 }
+    let .Some(data) = source.opt_field("data")? else { return 0 }
+    // Base64 writes every 3 bytes as 4 characters.
+    data.as_str_raw()?.len() / 4 * 3
 }
 
 /// The ID a tool call shares with its result, or `""` for any other block.
@@ -100,22 +140,45 @@ pub fn Block.call_id(b: Block) -> str fails { std.json.Bad } {
     }
 }
 
+/// The name of the tool a call is for, or `""` for any other block.
+pub fn Block.tool(b: Block) -> str fails { std.json.Bad } {
+    if b.kind == .ToolUse { b.value.str_or("name", "")? } else { "" }
+}
+
+/// Whether it's the result of a call that failed.
+pub fn Block.failed(b: Block) -> bool fails { std.json.Bad } {
+    b.kind == .ToolResult && b.value.bool_or("is_error", false)?
+}
+
+/// What a tool result holds; empty for any other block. Whatever is in it is part of the result,
+/// so the kinds inside don't matter.
+pub fn Block.output(b: Block) -> Content fails { std.json.Bad } {
+    if b.kind == .ToolResult {
+        if b.value.opt_field("content")? is .Some(value) { return content_of(value, .Meta)? }
+    }
+    Content {}
+}
+
 /// Appends the block's text, on a new line if `text` already holds any. A tool call reads as its
 /// name, then its input as `key: value` lines. An empty block appends nothing.
 pub fn Block.push_text(b: Block, mut text: std.bytes.Bytes) fails { std.json.Bad } {
     match b.kind {
         .ToolUse => {
             push_line(b.value.field("name")?, mut text)?
-            push_input(b.value.field("input")?, "", mut text)?
+            b.push_input(mut text)?
         }
-        .ToolResult => if b.value.opt_field("content")? is .Some(value) {
-            // Whatever a result holds is part of it, so the kinds inside don't matter.
-            let parts = content_of(value, .Meta)?
+        .ToolResult => {
+            let parts = b.output()?
             while parts.next_block()? is .Some(part) { part.push_text(mut text)? }
-        },
+        }
         .Thinking => push_line(b.text_in("thinking")?, mut text)?,
         .User | .Assistant | .System | .Meta => push_line(b.text_in("text")?, mut text)?,
     }
+}
+
+/// Appends a tool call's input as `key: value` lines; nothing for any other block.
+pub fn Block.push_input(b: Block, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+    if b.kind == .ToolUse { push_value(b.value.field("input")?, "", mut text)? }
 }
 
 /// The text itself, which is under `key` unless the block is a bare string.
@@ -125,15 +188,15 @@ priv fn Block.text_in(b: Block, key: str) -> std.json.Cursor fails { std.json.Ba
 
 /// Nested values print under their own nearest key, so all text but the `: ` comes from the
 /// record. `plain_run` in `ccgrep` relies on that to pass over records that can't match.
-priv fn push_input(value: std.json.Cursor, key: str, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+priv fn push_value(value: std.json.Cursor, key: str, mut text: std.bytes.Bytes) fails { std.json.Bad } {
     match value.kind()? {
         .Object => {
             let fields = value
-            while fields.next_field()? is .Some(f) { push_input(f.value, std.json.key_str(f.key_raw)?, mut text)? }
+            while fields.next_field()? is .Some(f) { push_value(f.value, std.json.key_str(f.key_raw)?, mut text)? }
         }
         .Array => {
             let items = value
-            while items.next_elem()? is .Some(item) { push_input(item, key, mut text)? }
+            while items.next_elem()? is .Some(item) { push_value(item, key, mut text)? }
         }
         .Str => {
             start_line(mut text)

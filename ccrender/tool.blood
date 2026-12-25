@@ -1,0 +1,70 @@
+namespace ccrender
+
+priv const TOOL: Style = Style { bold: true }
+
+/// The bar beside a tool's output. A quote has a thicker one.
+priv const OUTPUT_BAR: str = "│"
+
+/// Adds a tool call with the result it has, or a result alone.
+pub fn write_tool(mut page: Page, b: Block, layout: Layout) {
+    let failed = if b.output is .Some(output) { output.failed } else { false }
+    if b.kind == .ToolUse {
+        let name = Styled {}
+        name.push(if failed { "${b.tool} failed" } else { b.tool.clone() }, if failed { FAILED } else { TOOL })
+        write_input(mut page, move name, b.text, layout)
+    }
+    if b.output is .Some(output) { write_output(mut page, output, layout) }
+}
+
+priv fn write_input(mut page: Page, move name: Styled, input: str, layout: Layout) {
+    if input.is_empty() {
+        page.row(name)
+    } else if layout.show.is_short(.ToolUse) {
+        name.push("  ", PLAIN)
+        page.one_row(move name, input, PLAIN)
+    } else {
+        page.row(name)
+        page.enter("  ", true)
+        for line in limited(input, page.room(), layout.limit) { page.row(line) }
+        page.leave()
+    }
+}
+
+priv fn write_output(mut page: Page, output: Output, layout: Layout) {
+    let text = if output.text.is_empty() { "(no output)" } else { output.text.clone() }
+    let bar = Styled {}
+    bar.push(OUTPUT_BAR, if output.failed { Style { hue: .Red } } else { DIM })
+    if layout.show.is_short(.ToolResult) {
+        bar.push(" ", PLAIN)
+        page.one_row(move bar, text, PLAIN)
+        return
+    }
+    let room = page.room()
+    for line in limited(text, if room > 2 { room - 2 } else { 1 }, layout.limit) {
+        let row = bar.clone()
+        if !line.text.is_empty() { row.push(" ", PLAIN) }
+        row.append(line)
+        page.row(row)
+    }
+}
+
+/// `text` as rows of up to `width` columns. If there are more than `limit`, a count of the others
+/// follows. Rows are counted, not lines, as one line can be long enough to fill the screen.
+priv fn limited(text: str, width: u64, limit: Option<u64>) -> Vec<Styled> {
+    let whole = untabbed(text)
+    let rows = wrap_all(whole, width)
+    let kept = std.num.min(limit ?? rows.len(), rows.len())
+    let out: Vec<Styled> = []
+    for r in rows.view_of()[..kept] {
+        let row = Styled {}
+        row.push(whole[r.start..r.end].clone(), PLAIN)
+        out.push(move row)
+    }
+    if kept < rows.len() {
+        let hidden = rows.len() - kept
+        let note = Styled {}
+        note.push("… $hidden more ${if hidden == 1 { "line" } else { "lines" }}", DIM)
+        out.push(move note)
+    }
+    out
+}

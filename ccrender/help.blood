@@ -2,9 +2,9 @@ namespace ccrender
 
 priv const HELP: str = r#"Usage: ccrender [OPTIONS] [FILE...]
 
-Print Claude Code transcripts for reading: what people wrote and what Claude wrote. Takes
-transcript JSONL from files, or from standard input when there are none, such as records
-found by ccgrep. Markdown is formatted, and code is highlighted.
+Print Claude Code transcripts for reading. Takes transcript JSONL from files, or from standard
+input when there are none, such as records found by ccgrep. Markdown is formatted, and code is
+highlighted. A file shows what people and Claude wrote; standard input shows everything in it.
 
 Each message has a name line, and each session a title bar:
 
@@ -14,8 +14,19 @@ Each message has a name line, and each session a title bar:
 ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context size is how
 much Claude read to write the reply. Messages are from You or Claude, or in a subagent's
 transcript, a Prompt that Claude wrote to it. A subagent's title bar ends with its own ID.
+Tool output has a │ beside it, and goes under the call it answers.
 
 Options:
+  --show LIST      How much of each type to show (comma list), as TYPE=full, TYPE=short for one
+                     line each, or TYPE=off. TYPE alone means full, and types not named stay
+                     as they were. Types:
+                     user, assistant, thinking, tool-use, tool-result, system, meta
+                     tools (tool-use,tool-result), all
+  --max-lines N    Lines to print of each tool call's input, and of its output. Default: 20.
+                     Nothing else is ever cut
+  --no-limit       Print all of them
+  --no-group       Print each JSONL line by itself, without joining the lines of a reply or
+                     putting results under their calls
   --fields LIST    Details to show beside each name (comma list): time, id, model, context;
                      or none. Default: all of them
   --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100
@@ -27,6 +38,8 @@ Exit status: 0 if anything was printed, 1 if there was nothing to print, 2 on an
 Examples:
   ccgrep --json -i 'rate limit' | ccrender           Read what a search found
   ccgrep --json --session 1111 | ccrender            Read one session
+  ccrender --show tools=short session.jsonl          Add one line for each tool call and result
+  ccrender --show all=off,system session.jsonl       Read only the system prompt
   ccgrep -lw 'test|lint' | xargs ccrender            Read every session that matches
   ccrender --color always session.jsonl | less -R    Page through a session in color
 "#

@@ -1,8 +1,10 @@
 namespace ccrender
 
-/// Adds `text`, which is Markdown, formatted. Line breaks stay where the writer put them.
-pub fn write_markdown(mut out: str, text: str, width: u64, color: bool) {
-    let d = Drawing { page: Page.new(width, color), source: text.clone() }
+/// Adds `text`, which is Markdown, formatted. Line breaks stay where the writer put them. The page
+/// is handed back.
+pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
+    let before = page.out.len()
+    let d = Drawing { page: move page, source: text.clone(), plain: base }
     md.parse_events(text, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
             d.keep_definitions(batch.sources[i])
@@ -13,8 +15,11 @@ pub fn write_markdown(mut out: str, text: str, width: u64, color: bool) {
     }
     d.keep_definitions(md.Span { start: text.len(), end: text.len() })
     // Some Markdown shows nothing, such as a lone `#`.
-    if d.page.out.is_empty() { d.page.text(plain(untabbed(text))) }
-    out.push(d.page.out)
+    if d.page.out.len() == before {
+        d.page.block()
+        d.page.text(styled(untabbed(text), base))
+    }
+    move d.page
 }
 
 priv struct Drawing {
@@ -23,19 +28,21 @@ priv struct Drawing {
     /// How much of the source has been drawn.
     seen: u64 = 0,
     quotes: u64 = 0,
+    /// The style of text outside quotes.
+    plain: Style,
 }
 
-priv fn plain(text: str) -> Styled {
+priv fn styled(text: str, style: Style) -> Styled {
     let s = Styled {}
-    s.push(text, PLAIN)
+    s.push(text, style)
     s
 }
 
 /// Lines with their tabs expanded.
-priv fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
+pub fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
 
 /// The style of text with no formatting of its own.
-priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.quotes > 0 } }
+priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.plain.dim || d.quotes > 0, ..d.plain } }
 
 priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.Inlines) {
     match batch.events[i] {
@@ -46,11 +53,11 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
         .Heading { level, text } => {
             if text.is_empty() { return }
             d.page.block()
-            let styled = Styled {}
-            if !d.page.color { styled.push("${"#".repeat(level)} ", PLAIN) }
+            let line = Styled {}
+            if !d.page.color { line.push("${"#".repeat(level)} ", PLAIN) }
             let content = phrase(text.slice(batch.text), Style { bold: true, underline: level <= 2, ..d.base() }, d.page.color, mut inlines)
-            styled.append(content)
-            d.page.text(styled)
+            line.append(content)
+            d.page.text(line)
         }
         .Rule => {
             d.page.block()
@@ -61,7 +68,7 @@ priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.In
         // HTML is drawn as text.
         .Raw { text } => {
             d.page.block()
-            d.page.text(plain(untabbed(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end())))
+            d.page.text(styled(untabbed(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end()), d.base()))
         }
         .Code { info, text } => {
             d.page.block()
@@ -115,7 +122,7 @@ priv fn Drawing.keep_definitions(mut d: Drawing, next: md.Span) {
         if start == line.len() { continue }
         if !found { d.page.block() }
         found = true
-        d.page.text(plain(expand_tabs(line[start..].clone())))
+        d.page.text(styled(expand_tabs(line[start..].clone()), d.base()))
     }
 }
 

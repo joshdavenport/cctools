@@ -114,6 +114,13 @@ pub fn Page.next_item(mut p: Page) -> bool {
     tight
 }
 
+/// Adds one row of `text` after `start`, with as much of it as fits.
+pub fn Page.one_row(mut p: Page, move start: Styled, text: str, style: Style) {
+    let used = start.text.str_width()
+    start.push(one_line(text, if p.room() > used { p.room() - used } else { 1 }), style)
+    p.row(start)
+}
+
 /// Adds one row as it is, however long.
 pub fn Page.row(mut p: Page, line: Styled) {
     if p.gap is .Some(margin) && !p.out.is_empty() { p.push_margin(margin.trim_end()); p.out.push("\n") }
@@ -138,4 +145,11 @@ pub fn Page.text(mut p: Page, text: Styled) {
         row.push_part(text, r.start, r.end)
         p.row(row)
     }
+}
+
+/// Adds a short text in one style.
+pub fn Page.label(mut p: Page, text: str, style: Style) {
+    let label = Styled {}
+    label.push(text, style)
+    p.text(label)
 }

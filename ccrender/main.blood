@@ -19,7 +19,10 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         std.sys.Stdio.write_out(HELP)?
         return 0
     }
-    let c = Conversation {}
+    // What was piped in was chosen already.
+    let show = if o.files.is_empty() { Show.everything() } else { Show.chat() }
+    show.change(o.show)
+    let c = Conversation { show: show.clone(), group: o.group }
     let unreadable = false
     if o.files.is_empty() {
         if std.sys.Stdio.is_tty(0) { fail options.Usage { message: "no input: name a transcript file, or pipe in ccgrep's results; see ccrender --help" } }
@@ -37,7 +40,7 @@ priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         add(mut c, data.view_of(), path)?
     }
     let out = ""
-    write_terminal(mut out, c, layout_for(o))
+    write_terminal(mut out, c, layout_for(o, move show))
     std.sys.Stdio.write_out_or_broken_pipe(out)?
     // As ccgrep does: an unread file is an error even when others were printed.
     if unreadable { 2 } else if out.is_empty() { 1 } else { 0 }
@@ -49,13 +52,13 @@ priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage 
     }
 }
 
-priv fn layout_for(o: Options) -> Layout needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+priv fn layout_for(o: Options, move show: Show) -> Layout needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } {
     let color = match o.color {
         .Always => true,
         .Never => false,
         .Auto => std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(),
     }
-    Layout { width: o.width ?? default_width(), color, fields: o.fields, home: std.sys.home_dir() ?? "" }
+    Layout { width: o.width ?? default_width(), color, fields: o.fields, show, limit: o.limit, home: std.sys.home_dir() ?? "" }
 }
 
 /// Longer lines than this are tiring to read.

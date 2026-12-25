@@ -3,9 +3,19 @@ namespace ccrender
 /// What the input says, in its order and ready to print: nothing in it can control a terminal.
 pub struct Conversation {
     sessions: Vec<Session> = [],
+    /// Types that are off are left out.
+    show: Show,
+    /// Whether to join the lines of a reply, and put results under their calls.
+    group: bool,
     /// Where the last session has each reply from Claude, by the ID its lines share.
     priv replies: Map<str, u64> = Map.new<str, u64>(),
+    /// Where the last session has each tool call, by the ID it shares with its result.
+    priv calls: Map<str, Place> = Map.new<str, Place>(),
 }
+
+/// A block, by its message and its place in that.
+@derive(Copy)
+priv struct Place { message: u64, block: u64 }
 
 /// A run of messages from one session, or from one of its subagents. The details are those of its
 /// first message.
@@ -24,21 +34,38 @@ pub enum Author {
     Claude,
     /// Claude, writing to a subagent.
     Prompt,
+    /// Claude Code, adding text of its own.
+    Harness,
+    System,
+    /// A tool, giving a result whose call isn't shown above it.
+    Tool,
+    /// [[Author.Tool]], where the call failed.
+    FailedTool,
 }
 
 pub struct Message {
     author: Author,
-    /// Shared by the lines of one reply from Claude; `""` for other messages.
-    priv reply: str,
     id: str,
     ts: str,
     /// `""` unless a model wrote it.
     model: str,
     /// How many tokens the model read to write it, or 0 if that isn't known.
     context: u64,
-    /// The text of each block. None is empty.
-    texts: Vec<str>,
+    blocks: Vec<Block> = [],
 }
+
+pub struct Block {
+    kind: transcript.Kind,
+    /// The tool that a call is for; `""` in other blocks.
+    tool: str = "",
+    /// A call's input as `key: value` lines, or what any other block says, in Markdown. Empty only
+    /// for a call with no input, and for a result.
+    text: str = "",
+    /// What the tool gave back, in a result or in a call that has its result.
+    output: Option<Output> = .None,
+}
+
+pub struct Output { text: str, failed: bool }
 
 /// A line that isn't a JSON record. Counts from 1.
 @derive(Copy)
@@ -47,7 +74,7 @@ pub struct NotJsonl { line: u64 }
 /// Adds the messages of one file, or of standard input.
 pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
     // The same file given twice is shown twice.
-    c.replies.clear()
+    c.forget()
     let end = data.trim_ascii_end().len()
     let at = 0
     let number = 0u64
@@ -64,8 +91,7 @@ pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
         }
         // A record of a shape we don't know has nothing to show.
         let record = try { transcript.Record.read(line)? } catch { std.json.Bad { .. } => continue }
-        let found = try { message_of(record)? } catch { std.json.Bad { .. } => .None }
-        if move found is .Some(m) { c.push(record, move m) }
+        try { c.add_record(record)? } catch { std.json.Bad { .. } => continue }
     }
 }
 
@@ -78,29 +104,94 @@ priv fn is_object(line: [u8]) -> bool {
     } catch { std.json.Bad { .. } => false }
 }
 
-/// What a record shows, or `None` if that's nothing.
-priv fn message_of(record: transcript.Record) -> Option<Message> fails { std.json.Bad } {
+priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) fails { std.json.Bad } {
     let content = record.content()?
-    let author: Author = .Claude
-    let texts = []
-    while content.next_block()? is .Some(block) {
-        if block.kind != .User && block.kind != .Assistant { continue }
-        if block.kind == .User { author = if record.in_subagent()? { .Prompt } else { .Person } }
-        let raw = std.bytes.Bytes.new()
-        block.push_text(mut raw)?
-        let text = clean(raw.view_of())
-        if !text.is_empty() { texts.push(move text) }
+    // The message that the record's blocks are going into.
+    let open: Option<u64> = .None
+    while content.next_item()? is .Some(item) {
+        let kind = match item {
+            .Block(b) => b.kind,
+            .Image(i) => i.kind,
+            .FoundTool(_) => continue,
+        }
+        if c.show.of(kind) == .Off { continue }
+        let .Some(block) = read_block(item, kind)? else { continue }
+        let call_id = if item is .Block(b) { b.call_id()? } else { "" }
+        if kind == .ToolResult {
+            if c.find_call(record, call_id) is .Some(at) {
+                c.sessions[c.sessions.len() - 1].messages[at.message].blocks[at.block].output = move block.output
+                c.calls.remove(call_id)
+                continue
+            }
+        }
+        let author: Author = match kind {
+            .User => if record.in_subagent()? { .Prompt } else { .Person },
+            .Assistant | .Thinking | .ToolUse => .Claude,
+            .ToolResult => if block.output is .Some(o) && o.failed { .FailedTool } else { .Tool },
+            .System => .System,
+            .Meta => .Harness,
+        }
+        let at = c.message_for(record, content, author, open)
+        open = .Some(at)
+        let last = c.sessions.len() - 1
+        if c.group && kind == .ToolUse && !call_id.is_empty() {
+            c.calls.insert(call_id, Place { message: at, block: c.sessions[last].messages[at].blocks.len() })
+        }
+        c.sessions[last].messages[at].blocks.push(move block)
     }
-    if texts.is_empty() { return .None }
-    .Some(Message {
-        author,
-        reply: content.reply_id() ?? "",
-        id: clean_line(record.id),
-        ts: clean_line(record.ts),
-        model: clean_line(content.model() ?? ""),
-        context: content.context_tokens() ?? 0,
-        texts: move texts,
-    })
+}
+
+/// An item ready to print, or `None` if it has nothing to show.
+priv fn read_block(item: transcript.Item, kind: transcript.Kind) -> Option<Block> fails { std.json.Bad } {
+    let raw = std.bytes.Bytes.new()
+    let .Block(b) = item else {
+        push_item(item, mut raw)?
+        return .Some(Block { kind, text: clean(raw.view_of()) })
+    }
+    if kind == .ToolUse {
+        b.push_input(mut raw)?
+        return .Some(Block { kind, tool: clean_line(b.tool()?), text: clean(raw.view_of()) })
+    }
+    if kind == .ToolResult {
+        let parts = b.output()?
+        while parts.next_item()? is .Some(part) { push_item(part, mut raw)? }
+        return .Some(Block { kind, output: .Some(Output { text: clean(raw.view_of()), failed: b.failed()? }) })
+    }
+    b.push_text(mut raw)?
+    let text = clean(raw.view_of())
+    if text.is_empty() { .None } else { .Some(Block { kind, text }) }
+}
+
+/// Appends an item as text, on a new line if `text` already holds any.
+priv fn push_item(item: transcript.Item, mut text: std.bytes.Bytes) fails { std.json.Bad } {
+    let line = match item {
+        .Block(b) => return b.push_text(mut text)?,
+        .Image(image) => placeholder(image)?,
+        .FoundTool(name) => name.clone(),
+    }
+    if !text.is_empty() { text.push_byte('\n') }
+    text.push_str(line)
+}
+
+/// What stands for an image, such as `[image: PNG, 340KB]`.
+priv fn placeholder(image: transcript.Image) -> str fails { std.json.Bad } {
+    let media_type = clean_line(image.media_type()?)
+    let details: Vec<str> = []
+    if !media_type.is_empty() { details.push(std.text.ascii_upper_str(media_type.strip_prefix("image/") ?? media_type.clone())) }
+    let size = image.size()?
+    if size > 0 { details.push("${std.text.ascii_upper_str(short_count(size))}B") }
+    if details.is_empty() { "[image]" } else { "[image: ${std.text.join(details, ", ")}]" }
+}
+
+priv fn Conversation.forget(mut c: Conversation) {
+    c.replies.clear()
+    c.calls.clear()
+}
+
+/// The call that a result in `record` answers.
+priv fn Conversation.find_call(c: Conversation, record: transcript.Record, call_id: str) -> Option<Place> {
+    if !c.continues(clean_line(record.session() ?? ""), clean_line(record.subagent() ?? "")) { return .None }
+    c.calls.get_cloned(call_id)
 }
 
 /// Whether a message belongs with the last session's. One that names no session does.
@@ -110,20 +201,30 @@ priv fn Conversation.continues(c: Conversation, session: str, subagent: str) -> 
     session.is_empty() || (session == last.id && subagent == last.subagent)
 }
 
-priv fn Conversation.push(mut c: Conversation, record: transcript.Record, move m: Message) {
+/// Which of the last session's messages a block in `record` goes into: the `open` one if it has the
+/// same author, or the reply it's part of, or a new one.
+priv fn Conversation.message_for(mut c: Conversation, record: transcript.Record, content: transcript.Content, author: Author, open: Option<u64>) -> u64 {
+    if open is .Some(i) && c.sessions[c.sessions.len() - 1].messages[i].author == author { return i }
     let session = clean_line(record.session() ?? "")
     let subagent = clean_line(record.subagent() ?? "")
+    let ts = clean_line(record.ts)
     if !c.continues(session, subagent) {
-        c.sessions.push(Session { id: session, subagent, directory: clean_line(record.directory() ?? ""), ts: m.ts.clone() })
-        c.replies.clear()
+        c.sessions.push(Session { id: session, subagent, directory: clean_line(record.directory() ?? ""), ts: ts.clone() })
+        c.forget()
     }
     let last = c.sessions.len() - 1
-    if !m.reply.is_empty() {
-        if c.replies.get_cloned(m.reply) is .Some(i) {
-            c.sessions[last].messages[i].texts.append_move(move m.texts)
-            return
-        }
-        c.replies.insert(m.reply.clone(), c.sessions[last].messages.len())
+    let next = c.sessions[last].messages.len()
+    let reply = content.reply_id() ?? ""
+    if c.group && !reply.is_empty() {
+        if c.replies.get_cloned(reply) is .Some(i) { return i }
+        c.replies.insert(move reply, next)
     }
-    c.sessions[last].messages.push(move m)
+    c.sessions[last].messages.push(Message {
+        author,
+        id: clean_line(record.id),
+        ts: move ts,
+        model: clean_line(content.model() ?? ""),
+        context: content.context_tokens() ?? 0,
+    })
+    next
 }

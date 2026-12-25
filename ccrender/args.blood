@@ -4,6 +4,11 @@ namespace ccrender
 pub struct Options {
     help: bool = false,
     files: Vec<str> = [],
+    /// Changes to what is shown by default.
+    show: Show = Show {},
+    /// How many rows of a tool's input or output to print.
+    limit: Option<u64> = .Some(20),
+    group: bool = true,
     fields: Fields = Fields {},
     width: Option<u64> = .None,
     color: Color = .Auto,
@@ -17,9 +22,13 @@ pub struct Fields { time: bool = true, id: bool = true, model: bool = true, cont
 pub enum Color { Auto, Always, Never }
 
 @derive(Copy, Eq)
-priv enum Opt { Fields, Width, Color, Help }
+priv enum Opt { Show, MaxLines, NoLimit, NoGroup, Fields, Width, Color, Help }
 
-priv const FLAGS: [options.Flag<Opt>; 4] = [
+priv const FLAGS: [options.Flag<Opt>; 8] = [
+    options.Flag { opt: .Show, long: "show", takes_value: true },
+    options.Flag { opt: .MaxLines, long: "max-lines", takes_value: true },
+    options.Flag { opt: .NoLimit, long: "no-limit" },
+    options.Flag { opt: .NoGroup, long: "no-group" },
     options.Flag { opt: .Fields, long: "fields", takes_value: true },
     options.Flag { opt: .Width, long: "width", takes_value: true },
     options.Flag { opt: .Color, long: "color", takes_value: true },
@@ -31,6 +40,10 @@ pub fn parse_args(args: Vec<str>) -> Options fails { options.Usage } {
     let reader = options.Reader.new("ccrender", args)
     while reader.next(FLAGS)? is .Some(given) {
         match given.opt {
+            .Show => o.show.change(parse_show(given.value)?),
+            .MaxLines => o.limit = .Some(options.parse_count(given.value, given.shown)?),
+            .NoLimit => o.limit = .None,
+            .NoGroup => o.group = false,
             .Fields => o.fields = parse_fields(given.value)?,
             .Width => o.width = .Some(parse_width(given.value, given.shown)?),
             .Color => o.color = parse_color(given.value)?,
