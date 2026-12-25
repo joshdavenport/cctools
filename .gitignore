@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/ccgrep
+/bin/
 
 .DS_Store
 .claude/settings.local.json

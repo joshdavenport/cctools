@@ -11,7 +11,7 @@ verify: check lint test
 check:
     blood check
 
-# Lint this package (not its dependencies)
+# Lint our packages (not their dependencies)
 lint:
     blood lint ccgrep
 
@@ -19,15 +19,16 @@ lint:
 test FILTER="":
     blood test {{ if FILTER == "" { "" } else { quote("-k=" + FILTER) } }}
 
-# Build an optimised ./ccgrep
+# Build optimised binaries in ./bin
 build:
-    blood build ccgrep.main -o ./ccgrep --opt 3
+    mkdir -p bin
+    blood build ccgrep.main -o bin/ccgrep --opt 3
 
 # Build, then install to ~/.local/bin (or: just bindir=DIR install)
 install: build
     install -d {{ quote(bindir) }}
-    install -m 755 ccgrep {{ quote(bindir / "ccgrep") }}
+    install -m 755 bin/ccgrep {{ quote(bindir / "ccgrep") }}
 
-# Delete the built binary and Blood's cache
+# Delete the built binaries and Blood's cache
 clean:
-    rm -rf ccgrep .blood
+    rm -rf bin .blood
