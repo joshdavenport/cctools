@@ -145,6 +145,9 @@ pub fn Block.tool(b: Block) -> str fails { std.json.Bad } {
     if b.kind == .ToolUse { b.value.str_or("name", "")? } else { "" }
 }
 
+/// The input of a tool call, in whatever form that tool takes it. Fails for any other block.
+pub fn Block.input(b: Block) -> std.json.Cursor fails { std.json.Bad } { b.value.field("input")? }
+
 /// Whether it's the result of a call that failed.
 pub fn Block.failed(b: Block) -> bool fails { std.json.Bad } {
     b.kind == .ToolResult && b.value.bool_or("is_error", false)?

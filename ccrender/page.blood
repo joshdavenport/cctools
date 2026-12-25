@@ -17,6 +17,7 @@ pub struct Page {
     priv fresh: bool = true,
     /// The margin of the blank line that comes before the next row, if one does.
     priv gap: Option<str> = .None,
+    priv output_bar: Style = DIM,
 }
 
 /// Something nested, such as a list item, a quote or code.
@@ -30,8 +31,11 @@ priv struct Level {
 /// The indentation of everything a message says.
 priv const INDENT: u64 = 2
 
-/// The bar beside a quote. Tool output has a thinner one, `│`.
+/// The bar beside a quote.
 priv const BAR: str = "▎"
+
+/// The bar beside a tool's output.
+priv const OUTPUT_BAR: str = "│"
 
 pub fn Page.new(width: u64, color: bool) -> Page {
     Page { width, color, margin: " ".repeat(INDENT), lead: " ".repeat(INDENT) }
@@ -84,6 +88,16 @@ pub fn Page.leave_quote(mut p: Page) {
     p.leave()
 }
 
+/// Puts a bar beside what follows, up to [[Page.leave]]: a tool's output, red if the call failed.
+/// It's there however little room there is, as nothing else tells output apart.
+pub fn Page.enter_output(mut p: Page, failed: bool) {
+    p.levels.push(Level { margin: p.margin.clone(), tight: false })
+    p.output_bar = if failed { Style { hue: .Red } } else { DIM }
+    p.margin.push("$OUTPUT_BAR ")
+    p.lead.push("$OUTPUT_BAR ")
+    p.fresh = true
+}
+
 pub fn Page.leave(mut p: Page) {
     p.margin = (p.levels.pop() ?? Level { margin: " ".repeat(INDENT), tight: false }).margin
     if !p.marked { p.lead = p.margin.clone() }
@@ -124,10 +138,37 @@ pub fn Page.one_row(mut p: Page, move start: Styled, text: str, style: Style) {
     p.row(row)
 }
 
-/// Adds one row as it is, however long.
-pub fn Page.row(mut p: Page, line: Styled) {
+/// Adds the blank line that's due before the next row, if one is.
+priv fn Page.fill_gap(mut p: Page) {
     if p.gap is .Some(margin) && !p.out.is_empty() { p.push_margin(margin.trim_end()); p.out.push("\n") }
     p.gap = .None
+}
+
+/// Where the next row will start, for [[Page.cut]].
+pub fn Page.mark(mut p: Page) -> u64 {
+    p.fill_gap()
+    p.out.len()
+}
+
+/// Keeps `limit` of the rows added since `start`, with a count of the others if there are any.
+pub fn Page.cut(mut p: Page, start: u64, limit: u64) {
+    let at = start
+    for _ in 0..limit {
+        if at == p.out.len() { return }
+        at = std.bytes.find_byte(p.out, at, p.out.len(), '\n') + 1
+    }
+    let hidden = p.out[at..].lines().len()
+    if hidden == 0 { return }
+    p.out = p.out[..at].clone()
+    p.row(more(hidden))
+}
+
+/// The note in place of what a limit hides.
+pub fn more(hidden: u64) -> Styled { Styled.of("… $hidden more ${if hidden == 1 { "line" } else { "lines" }}", DIM) }
+
+/// Adds one row as it is, however long.
+pub fn Page.row(mut p: Page, line: Styled) {
+    p.fill_gap()
     if line.text.trim().is_empty() {
         p.push_margin(p.lead.trim_end())
     } else {
@@ -139,7 +180,9 @@ pub fn Page.row(mut p: Page, line: Styled) {
     p.marked = false
 }
 
-priv fn Page.push_margin(mut p: Page, margin: str) { p.out.push(margin.replace(BAR, paint(BAR, DIM, p.color))) }
+priv fn Page.push_margin(mut p: Page, margin: str) {
+    p.out.push(margin.replace(BAR, paint(BAR, DIM, p.color)).replace(OUTPUT_BAR, paint(OUTPUT_BAR, p.output_bar, p.color)))
+}
 
 /// Adds text, wrapped.
 pub fn Page.text(mut p: Page, text: Styled) {

@@ -89,7 +89,7 @@ priv fn blocks_of(m: Message, layout: Layout) -> str {
     let page = Page.new(layout.width, layout.color)
     let after_short = false
     for b in m.blocks {
-        let short = layout.show.is_short(b.kind) && (b.output.is_none() || layout.show.is_short(.ToolResult))
+        let short = layout.show.is_short(b.kind) && (!b.tool.has_back() || layout.show.is_short(.ToolResult))
         // Short blocks have no blank lines between them.
         if !(short && after_short) { page.block() }
         after_short = short
@@ -107,7 +107,7 @@ priv fn blocks_of(m: Message, layout: Layout) -> str {
                     page.leave()
                 }
             }
-            .ToolUse | .ToolResult => write_tool(mut page, b, layout),
+            .ToolUse | .ToolResult => page = write_tool(move page, b.tool, layout),
         }
     }
     move page.out

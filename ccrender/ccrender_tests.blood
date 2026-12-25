@@ -91,8 +91,7 @@ test "lines of one reply are one message, with the first line's time and ID" {
 Claude  14:03  3f9a1c2e  opus-5-6  212k tokens
   Running the tests.
 
-  Bash
-    command: just test
+  $ just test
   │ ok
 
   They pass.
@@ -202,7 +201,7 @@ fn every_type() -> str {
         rec("3e000000-1", t, r#""type":"user","message":{"content":"a skill\n\nwith steps"},"isMeta":true"#),
         part("msg_1", M2, t, r#"{"type":"thinking","thinking":"The *last* line\n\nis dropped"}"#),
         said("msg_1", "aaaaaaaa-1", t, "Running the tests."),
-        call("msg_1", "aaaaaaaa-2", "toolu_a", "Bash", r#"{"command":"just test","timeout":5}"#),
+        call("msg_1", "aaaaaaaa-2", "toolu_a", "Grep", r#"{"pattern":"just test","head_limit":5}"#),
         result("aaaaaaaa-3", "toolu_a", r#""ok\npassed=4""#),
     ], "")
 }
@@ -249,9 +248,9 @@ Claude
 
   Running the tests.
 
-  Bash
-    command: just test
-    timeout: 5
+  Grep
+    pattern: just test
+    head_limit: 5
   │ ok
   │ passed=4
 "#
@@ -266,10 +265,10 @@ test "--show changes only the types it names" {
         let system = "System prompt\n  You are terse.\n\n  Be kind.\n"
         assert shown(["--show=all=off,system"], every_type())? == system
         assert shown(["--show", "all=off", "--show=system=full", "/s.jsonl"], "")? == system
-        let tools = "Claude\n  Bash\n    command: just test\n    timeout: 5\n  │ ok\n  │ passed=4\n"
+        let tools = "Claude\n  Grep\n    pattern: just test\n    head_limit: 5\n  │ ok\n  │ passed=4\n"
         assert shown(["--show", "all=off, tools"], every_type())? == tools
         assert shown(["--show", "user=off,assistant=off,tool_use,tool-result", "/s.jsonl"], "")? == tools
-        assert shown(["--show", "all=off,tool-use"], every_type())? == "Claude\n  Bash\n    command: just test\n    timeout: 5\n"
+        assert shown(["--show", "all=off,tool-use"], every_type())? == "Claude\n  Grep\n    pattern: just test\n    head_limit: 5\n"
         assert shown(["--show", "all=off,tool-result"], every_type())? == "Tool result\n  │ ok\n  │ passed=4\n"
         assert shown(["--show=meta", "/s.jsonl"], "")? == "You\n  fix the parser\n\nAdded by Claude Code\n  a skill\n\n  with steps\n\nClaude\n  Running the tests.\n"
         assert ran(["--show=all=off", "/s.jsonl"])?.code == 1
@@ -294,8 +293,7 @@ test "each result goes under its own call, even when calls ran in parallel" {
   Glob
   │ second
 
-  Read
-    file_path: /a
+  Read  /a
 
 Tool result
   │ from elsewhere
@@ -348,11 +346,11 @@ test "long tool input and output are cut, with a count of what's hidden" {
         assert output_rows(["--max-lines=0"], "\"${numbered(5)}\"")? == "│ … 5 more lines\n"
         assert output_rows(["--no-limit"], "\"${numbered(260)}\"")?.ends_with("│ 259\n│ 260\n")
         // Input and output each have the limit to themselves.
-        let both = "${call("msg_1", "a-1", "toolu_a", "Write", "{\"file_path\":\"/a\",\"content\":\"${numbered(4)}\"}")}${result("a-2", "toolu_a", "\"${numbered(4)}\"")}"
+        let both = "${call("msg_1", "a-1", "toolu_a", "Save", "{\"path\":\"/a\",\"text\":\"${numbered(4)}\"}")}${result("a-2", "toolu_a", "\"${numbered(4)}\"")}"
         assert shown(["--max-lines=3"], both)? == r#"Claude
-  Write
-    file_path: /a
-    content: 1
+  Save
+    path: /a
+    text: 1
     2
     … 2 more lines
   │ 1
@@ -402,7 +400,7 @@ Added by Claude Code
 Claude
   Thinking  The *last* line is dropped
   Running the tests.
-  Bash  command: just test timeout: 5
+  Grep  pattern: just test head_limit: 5
   │ ok passed=4
 "#
         assert shown(["--show=all=short", "--width=20"], every_type())? == r#"System prompt
@@ -418,11 +416,11 @@ Added by Claude Code
 Claude
   Thinking  The *la…
   Running the tests.
-  Bash  command: ju…
+  Grep  pattern: ju…
   │ ok passed=4
 "#
         // Blocks in full keep the blank lines around them.
-        assert shown(["--show=all=off,assistant,tool-use=short"], every_type())? == "Claude\n  Running the tests.\n\n  Bash  command: just test timeout: 5\n"
+        assert shown(["--show=all=off,assistant,tool-use=short"], every_type())? == "Claude\n  Running the tests.\n\n  Grep  pattern: just test head_limit: 5\n"
         let calls = "${call("msg_1", "a-1", "toolu_a", "Glob", "{}")}${result("a-2", "toolu_a", r#""1\n2""#)}${call("msg_1", "a-3", "toolu_b", "Glob", "{}")}"
         assert shown(["--show=tool-use=short"], calls)? == "Claude\n  Glob\n  │ 1\n  │ 2\n\n  Glob\n"
         assert shown(["--show=tool-result=short"], calls)? == "Claude\n  Glob\n  │ 1 2\n\n  Glob\n"
@@ -441,7 +439,7 @@ test "failed calls are red, and say so without color" {
         let text = "${call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"ls"}"#)}${failure("a-2", "toolu_a", r#""Exit code 1""#)}${failure("a-3", "toolu_z", r#""no such file""#)}${result("a-4", "toolu_y", r#""ok""#)}"
         assert shown([], text)? == r#"Claude
   Bash failed
-    command: ls
+  $ ls
   │ Exit code 1
 
 Failed tool result
@@ -450,11 +448,11 @@ Failed tool result
 Tool result
   │ ok
 "#
-        assert shown(["--show=tools=short"], text)?.starts_with("Claude\n  Bash failed  command: ls\n  │ Exit code 1\n\nFailed tool result\n  │ no such file\n")
+        assert shown(["--show=tools=short"], text)?.starts_with("Claude\n  Bash failed  $ ls\n  │ Exit code 1\n\nFailed tool result\n  │ no such file\n")
         // A call says so even when its result isn't shown.
-        assert shown(["--show=all=off,tool-use"], text)? == "Claude\n  Bash failed\n    command: ls\n"
+        assert shown(["--show=all=off,tool-use"], text)? == "Claude\n  Bash failed\n  $ ls\n"
         let colored = shown(["--color=always"], text)?
-        assert colored.contains("\n  \x1b[1;31mBash failed\x1b[0m\n    command: ls\n  \x1b[31m│\x1b[0m Exit code 1\n")
+        assert colored.contains("\n  \x1b[1;31mBash failed\x1b[0m\n  \x1b[1m$ \x1b[0mls\n  \x1b[31m│\x1b[0m Exit code 1\n")
         assert colored.contains("\n\x1b[1;31mFailed tool result\x1b[0m\n  \x1b[31m│\x1b[0m no such file\n")
         assert colored.contains("\n\x1b[1mTool result\x1b[0m\n  \x1b[2m│\x1b[0m ok\n")
     }
@@ -464,7 +462,300 @@ test "thinking is dim, and what a tool was given and gave back is plain" {
     provide { TestHost } {
         let colored = shown(["--color=always", "--max-lines=1"], every_type())?
         assert colored.contains("\n  \x1b[2mThinking\x1b[0m\n    \x1b[2mThe \x1b[0m\x1b[2;3mlast\x1b[0m\x1b[2m line\x1b[0m\n")
-        assert colored.ends_with("\n  \x1b[1mBash\x1b[0m\n    command: just test\n    \x1b[2m… 1 more line\x1b[0m\n  \x1b[2m│\x1b[0m ok\n  \x1b[2m│\x1b[0m \x1b[2m… 1 more line\x1b[0m\n")
+        assert colored.ends_with("\n  \x1b[1mGrep\x1b[0m\n    pattern: just test\n    \x1b[2m… 1 more line\x1b[0m\n  \x1b[2m│\x1b[0m ok\n  \x1b[2m│\x1b[0m \x1b[2m… 1 more line\x1b[0m\n")
+    }
+}
+
+/// [[result]], with the details that Claude Code keeps beside it.
+fn detailed(id: str, call_id: str, content: str, details: str) -> str { result(id, call_id, content).replace("\"type\":\"user\",", "\"type\":\"user\",\"toolUseResult\":$details,") }
+
+test "Bash is a command with its output, then the files it changed as a diff" {
+    provide { TestHost } {
+        let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"sed -i s/a/b/ *.ts &&\n  just test","description":"Rename"}"#)
+        assert shown([], run)? == "Claude\n  $ sed -i s/a/b/ *.ts &&\n      just test\n"
+        let plain = detailed("a-2", "toolu_a", r#""ok\npassed=4""#, r#"{"stdout":"ok\npassed=4","stderr":""}"#)
+        assert shown([], "$run$plain")? == "Claude\n  $ sed -i s/a/b/ *.ts &&\n      just test\n  │ ok\n  │ passed=4\n"
+        let changed = r#"{"stdout":"ok","bashEditDiff":{"changedFiles":["/w/a.ts"],"moreFiles":2,"files":[
+            {"filePath":"/w/a.ts","hunks":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":[" x","-a","+b"]},{"oldStart":9,"oldLines":0,"newStart":9,"newLines":1,"lines":["+c"]}]},
+            {"filePath":"/w/new.ts","created":true,"hunks":[{"oldStart":0,"oldLines":0,"newStart":1,"newLines":1,"lines":["+d"]}]},
+            {"filePath":"/w/old.ts","deleted":true,"hunks":[{"oldStart":1,"oldLines":1,"newStart":0,"newLines":0,"lines":["-e"]}]}]}}"#.replace("\n", "")
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""ok""#, changed)}")? == r#"Claude
+  $ sed -i s/a/b/ *.ts &&
+      just test
+  │ ok
+  │
+  │ --- /w/a.ts
+  │ +++ /w/a.ts
+  │ @@ -1,2 +1,2 @@
+  │  x
+  │ -a
+  │ +b
+  │ @@ -9,0 +9,1 @@
+  │ +c
+  │ --- /dev/null
+  │ +++ /w/new.ts
+  │ @@ -0,0 +1,1 @@
+  │ +d
+  │ --- /w/old.ts
+  │ +++ /dev/null
+  │ @@ -1,1 +0,0 @@
+  │ -e
+  │
+  │ and 2 more files
+"#
+        // With no output, the changes are what came of it.
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""""#, changed)}")?.contains("\n      just test\n  │ --- /w/a.ts\n")
+    }
+}
+
+test "Edit is a path, then a diff from its result, or from its strings without one" {
+    provide { TestHost } {
+        let edit = call("msg_1", "a-1", "toolu_a", "Edit", r#"{"file_path":"/w/a.ts","old_string":"let a\n\n  let b\n}","new_string":"let a\n\n  let c\n  let d\n}"}"#)
+        assert shown([], edit)? == "Claude\n  Edit  /w/a.ts\n     let a\n\n    -  let b\n    +  let c\n    +  let d\n     }\n"
+        let patch = r#"{"filePath":"/w/a.ts","structuredPatch":[{"oldStart":7,"oldLines":3,"newStart":7,"newLines":4,"lines":[" "," ","-  let b","+  let c","+  let d"," }"]}]}"#
+        let done = detailed("a-2", "toolu_a", r#""The file /w/a.ts has been updated successfully.""#, patch)
+        let applied = "Claude\n  Edit  /w/a.ts\n    @@ -7,3 +7,4 @@\n\n\n    -  let b\n    +  let c\n    +  let d\n     }\n"
+        assert shown([], "$edit$done")? == applied
+        assert shown(["--color=always"], "$edit$done")?.contains("\n  \x1b[1mEdit\x1b[0m  /w/a.ts\n    \x1b[36m@@ -7,3 +7,4 @@\x1b[0m\n\n\n    \x1b[31m-  let b\x1b[0m\n    \x1b[32m+  let c\x1b[0m\n")
+        // Without the details, the result's text may say something that matters.
+        assert shown([], "$edit${result("a-2", "toolu_a", r#""updated""#)}")?.ends_with("\n     }\n  │ updated\n")
+        assert shown(["--show=tool-result=off"], "$edit$done")?.contains("\n  Edit  /w/a.ts\n     let a\n")
+        assert shown([], call("msg_1", "a-1", "toolu_a", "Edit", r#"{"file_path":"/w/a.ts","old_string":"x\na\nx","new_string":"x\nx"}"#))? == "Claude\n  Edit  /w/a.ts\n     x\n    -a\n     x\n"
+        assert shown([], call("msg_1", "a-1", "toolu_a", "Edit", r#"{"file_path":"/w/a.ts","old_string":"","new_string":"x"}"#))? == "Claude\n  Edit  /w/a.ts\n    +x\n"
+    }
+}
+
+test "Write is a path and highlighted code" {
+    provide { TestHost } {
+        let write = call("msg_1", "a-1", "toolu_a", "Write", r#"{"file_path":"/w/a.ts","content":"const a = 1\n\n\tgo()\n"}"#)
+        let shown_as = "Claude\n  Write  /w/a.ts\n    const a = 1\n\n        go()\n"
+        assert shown([], write)? == shown_as
+        assert shown([], "$write${detailed("a-2", "toolu_a", r#""File created successfully at: /w/a.ts""#, r#"{"type":"create","filePath":"/w/a.ts"}"#)}")? == shown_as
+        assert shown([], "$write${result("a-2", "toolu_a", r#""File created""#)}")? == "$shown_as  │ File created\n"
+        assert shown(["--color=always"], write)?.contains("\n  \x1b[1mWrite\x1b[0m  /w/a.ts\n    \x1b[35mconst\x1b[0m a = \x1b[33m1\x1b[0m\n")
+        // A name with no extension, in a folder that seems to have one.
+        assert shown(["--color=always"], write.replace("/w/a.ts", "/w.ts/a"))?.contains("  /w.ts/a\n    const a = 1\n")
+        assert shown([], call("msg_1", "a-1", "toolu_a", "Write", r#"{"file_path":"/w/a.ts","content":""}"#))? == "Claude\n  Write  /w/a.ts\n"
+    }
+}
+
+test "Read is a path and highlighted code, numbered as in the file" {
+    provide { TestHost } {
+        let read = call("msg_1", "a-1", "toolu_a", "Read", r#"{"file_path":"/w/a.ts","offset":8}"#)
+        assert shown([], read)? == "Claude\n  Read  /w/a.ts\n"
+        let text = r#""8\t\n9\tconst a = 1\n10\t\n11\t  go()""#
+        let done = detailed("a-2", "toolu_a", text, r#"{"type":"text","file":{"filePath":"/w/a.ts","content":"\nconst a = 1\n\n  go()\n","startLine":8,"numLines":4,"totalLines":40}}"#)
+        assert shown([], "$read$done")? == r#"Claude
+  Read  /w/a.ts
+  │  8
+  │  9  const a = 1
+  │ 10
+  │ 11    go()
+"#
+        assert shown(["--color=always"], "$read$done")?.contains("\n  \x1b[2m│\x1b[0m \x1b[2m 9  \x1b[0m\x1b[35mconst\x1b[0m a = \x1b[33m1\x1b[0m\n")
+        // Only the first row of a wrapped line has its number.
+        assert shown(["--width=14", "--max-lines=4"], "$read$done")?.ends_with("\n  │  9  const\n  │     a = 1\n  │ 10\n  │     … 1 more line\n")
+        // Files that aren't text, and results without the details, are shown as they came.
+        assert shown([], "$read${detailed("a-2", "toolu_a", "[${image("image/png", 30)}]", r#"{"type":"image","file":{"base64":"AAAA"}}"#)}")? == "Claude\n  Read  /w/a.ts\n  │ [image: PNG, 30B]\n"
+        assert shown([], "$read${result("a-2", "toolu_a", r#""8\tconst a""#)}")? == "Claude\n  Read  /w/a.ts\n  │ 8   const a\n"
+        assert shown([], "$read${detailed("a-2", "toolu_a", r#""The file is empty.""#, r#"{"type":"text","file":{"content":"","startLine":1}}"#)}")?.ends_with("\n  │ The file is empty.\n")
+    }
+}
+
+test "Agent is a prompt, then whether it was launched or finished, with its answer" {
+    provide { TestHost } {
+        let agent = call("msg_1", "a-1", "toolu_a", "Agent", r#"{"description":"Find the bug","subagent_type":"Explore","prompt":"Read *all* of it.\n\n- a\n- b"}"#)
+        let asked = "Claude\n  Agent  Find the bug\n    Read all of it.\n\n    - a\n    - b\n"
+        assert shown([], agent)? == asked
+        let launched = detailed("a-2", "toolu_a", r#"[{"type":"text","text":"Async agent launched successfully."}]"#, r#"{"isAsync":true,"status":"async_launched","agentId":"a1"}"#)
+        assert shown([], "$agent$launched")? == "$asked  │ Launched\n"
+        let answer = r#"{"status":"completed","content":[{"type":"text","text":"It's in **b**.\n\n1. Fix it"},{"type":"text","text":"Bye"}]}"#
+        let finished = detailed("a-2", "toolu_a", r#""It's in **b**. and more""#, answer)
+        assert shown([], "$agent$finished")? == "$asked  │ Finished\n  │\n  │ It's in b.\n  │\n  │ 1. Fix it\n  │\n  │ Bye\n"
+        // A report sent as a message is kept apart from the note about it.
+        let report = answer.replace("\"status\"", "\"handbackReport\":{\"text\":\"Line 3.\",\"toolUseId\":\"t\"},\"status\"")
+        assert shown([], "$agent${detailed("a-2", "toolu_a", r#""sent""#, report)}")? == "$asked  │ Finished\n  │\n  │ Line 3.\n"
+        assert shown([], "$agent${detailed("a-2", "toolu_a", r#""Waiting.""#, r#"{"status":"queued"}"#)}")? == "$asked  │ Waiting.\n"
+        // The prompt and the answer each have the limit to themselves.
+        assert shown(["--max-lines=2"], "$agent$finished")? == "Claude\n  Agent  Find the bug\n    Read all of it.\n\n    … 2 more lines\n  │ Finished\n  │\n  │ It's in b.\n  │\n  │ … 3 more lines\n"
+        assert shown(["--max-lines=0"], agent)? == "Claude\n  Agent  Find the bug\n    … 4 more lines\n"
+    }
+}
+
+test "AskUserQuestion is each question with its answer" {
+    provide { TestHost } {
+        let ask = call("msg_1", "a-1", "toolu_a", "AskUserQuestion", r#"{"questions":[{"question":"Which *store*?","header":"Store","options":[{"label":"Postgres","description":"d"}]},{"question":"Which days?","header":"Days","multiSelect":true,"options":[]}]}"#)
+        assert shown([], ask)? == "Claude\n  AskUserQuestion\n    Which *store*?\n\n    Which days?\n"
+        let answers = r#"{"questions":[],"answers":{"Which days?":"Mon, Tue","Which *store*?":"Postgres"},"annotations":{"Which *store*?":{"notes":"for now"}}}"#
+        let answered = detailed("a-2", "toolu_a", r#""Your questions have been answered.""#, answers)
+        assert shown([], "$ask$answered")? == r#"Claude
+  AskUserQuestion
+    Which *store*?
+  │ Postgres
+  │
+  │ for now
+
+    Which days?
+  │ Mon, Tue
+"#
+        assert shown(["--show=tools=short"], "$ask$answered")? == "Claude\n  AskUserQuestion  Which *store*? Which days?\n  │ Postgres for now Mon, Tue\n"
+        assert shown(["--show=tool-use=short"], "$ask$answered")?.ends_with("  Which *store*? Which days?\n  │ Postgres\n  │\n  │ for now\n  │\n  │ Mon, Tue\n")
+        assert shown(["--show=tool-result=short"], "$ask$answered")?.ends_with("    Which *store*?\n  │ Postgres for now\n\n    Which days?\n  │ Mon, Tue\n")
+        // An answer to a question that wasn't asked is only in the text.
+        let other = answered.replace("\"Which days?\":", "\"Which?\":")
+        assert shown([], "$ask$other")? == "Claude\n  AskUserQuestion\n    Which *store*?\n\n    Which days?\n\n  │ Your questions have been answered.\n"
+        assert shown([], "$ask${failure("a-2", "toolu_a", r#""Declined""#)}")? == "Claude\n  AskUserQuestion failed\n    Which *store*?\n\n    Which days?\n\n  │ Declined\n"
+    }
+}
+
+test "a path or description too long to go beside the name goes under it" {
+    provide { TestHost } {
+        let read = call("msg_1", "a-1", "toolu_a", "Read", r#"{"file_path":"/w/long/a.ts"}"#)
+        assert shown(["--width=20"], read)? == "Claude\n  Read  /w/long/a.ts\n"
+        assert shown(["--width=19"], read)? == "Claude\n  Read\n    /w/long/a.ts\n"
+        assert shown(["--width=10"], "$read${failure("a-2", "toolu_a", r#""gone""#)}")? == "Claude\n  Read\n  failed\n    /w/long/a.ts\n  │ gone\n"
+        assert shown(["--width=16"], call("msg_1", "a-1", "toolu_a", "Agent", r#"{"description":"Find every bug","prompt":"go"}"#))? == "Claude\n  Agent\n    Find every\n    bug\n    go\n"
+    }
+}
+
+test "a known tool with unexpected input or details has the general layout" {
+    provide { TestHost } {
+        for (tool, input, lines) in [
+            ("Bash", r#"{"command":["ls"]}"#, "command: ls"),
+            ("Bash", r#"{"script":"ls"}"#, "script: ls"),
+            ("Edit", r#"{"file_path":"/a","edits":[{"old_string":"x"}]}"#, "file_path: /a\n    old_string: x"),
+            ("Write", r#"{"file_path":"/a","content":7}"#, "file_path: /a\n    content: 7"),
+            ("Read", r#"{"path":"/a"}"#, "path: /a"),
+            ("Edit", r#"{"file_path":"/a","old_string":"","new_string":""}"#, "file_path: /a\n    old_string:\n    new_string:"),
+            ("Agent", r#"{"prompt":"go"}"#, "prompt: go"),
+            ("Agent", r#"{"description":"d","prompt":""}"#, "description: d\n    prompt:"),
+            ("AskUserQuestion", r#"{"questions":[]}"#, ""),
+            ("AskUserQuestion", r#"{"questions":["why?"]}"#, "questions: why?"),
+        ] {
+            let text = "${call("msg_1", "a-1", "toolu_a", tool, input)}${detailed("a-2", "toolu_a", r#""done""#, r#"{"filePath":"/a","structuredPatch":[],"answers":{},"status":"completed"}"#)}"
+            assert shown([], text)? == "Claude\n  $tool\n${if lines.is_empty() { "" } else { "    $lines\n" }}  │ done\n"
+        }
+        // The call keeps its own layout when only the details are unexpected.
+        for (tool, input, details) in [
+            ("Bash", r#"{"command":"ls"}"#, r#"{"bashEditDiff":{"files":[{"filePath":"/a"}]}}"#),
+            ("Bash", r#"{"command":"ls"}"#, r#"{"bashEditDiff":{"files":[],"moreFiles":0}}"#),
+            ("Edit", r#"{"file_path":"/a","old_string":"x","new_string":"y"}"#, r#"{"structuredPatch":[{"lines":["-x"]}]}"#),
+            ("Edit", r#"{"file_path":"/a","old_string":"x","new_string":"y"}"#, r#"{"structuredPatch":[]}"#),
+            ("Write", r#"{"file_path":"/a","content":"x"}"#, r#""done""#),
+            ("Read", r#"{"file_path":"/a"}"#, r#"{"file":{"content":"x"}}"#),
+            ("Read", r#"{"file_path":"/a"}"#, r#"{"file":{"content":"x","startLine":18446744073709551615}}"#),
+            ("Agent", r#"{"description":"d","prompt":"p"}"#, r#"{"status":"completed"}"#),
+            ("AskUserQuestion", r#"{"questions":[{"question":"q"}]}"#, "[1]"),
+        ] {
+            let asked = call("msg_1", "a-1", "toolu_a", tool, input)
+            assert shown([], "$asked${detailed("a-2", "toolu_a", r#""done""#, details)}")? == "${shown([], asked)?}  │ done\n"
+        }
+    }
+}
+
+/// A call and result of each tool with its own layout, each in a reply of its own.
+fn every_layout() -> str {
+    let patch = r#"[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":1,"lines":["-a","-b","+c"]}]"#
+    let out = ""
+    for (tool, input, details) in [
+        ("Bash", r#"{"command":"one\ntwo\nthree"}"#, "{\"bashEditDiff\":{\"files\":[{\"filePath\":\"/a\",\"hunks\":$patch}]}}"),
+        ("Edit", r#"{"file_path":"/a","old_string":"a\nb","new_string":"c"}"#, "{\"structuredPatch\":$patch}"),
+        ("Write", r#"{"file_path":"/a","content":"1\n2\n3"}"#, r#"{"filePath":"/a"}"#),
+        ("Read", r#"{"file_path":"/a"}"#, r#"{"file":{"content":"1\n2\n3","startLine":1}}"#),
+        ("Agent", r#"{"description":"Look","prompt":"1\n2\n3"}"#, r#"{"status":"completed","content":[{"text":"1\n2\n3"}]}"#),
+        ("AskUserQuestion", r#"{"questions":[{"question":"1\n2\n3"}]}"#, r#"{"answers":{"1\n2\n3":"4\n5\n6"}}"#),
+    ] {
+        out.push(call("msg_$tool", "a-1", "toolu_$tool", tool, input))
+        out.push(detailed("a-2", "toolu_$tool", r#""1\n2\n3""#, details))
+    }
+    out
+}
+
+test "the limit cuts each part of every layout" {
+    provide { TestHost } {
+        let text = every_layout()
+        assert shown(["--max-lines=1"], text)?.replace("\nClaude\n", "") == r#"Claude
+  $ one
+    … 2 more lines
+  │ 1
+  │ … 2 more lines
+  │
+  │ --- /a
+  │ … 5 more lines
+  Edit  /a
+    @@ -1,2 +1,1 @@
+    … 3 more lines
+  Write  /a
+    1
+    … 2 more lines
+  Read  /a
+  │ 1  1
+  │    … 2 more lines
+  Agent  Look
+    1
+    … 2 more lines
+  │ Finished
+  │
+  │ 1
+  │ … 2 more lines
+  AskUserQuestion
+    1
+    … 2 more lines
+  │ 4
+  │ … 2 more lines
+"#
+        assert shown(["--max-lines=0"], text)?.starts_with("Claude\n  $ … 3 more lines\n  │ … 3 more lines\n")
+        assert !shown(["--no-limit"], text)?.contains("more")
+    }
+}
+
+test "short is one line for the call and one for the result in every layout" {
+    provide { TestHost } {
+        let text = every_layout()
+        assert shown(["--show=tools=short"], text)?.replace("\nClaude\n", "") == r#"Claude
+  $ one two three
+  │ 1 2 3 --- /a +++ /a @@ -1,2 +1,1 @@ -a -b +c
+  Edit  /a
+  Write  /a
+  Read  /a
+  │ 1 2 3
+  Agent  Look
+  │ Finished 1 2 3
+  AskUserQuestion  1 2 3
+  │ 4 5 6
+"#
+    }
+}
+
+test "every layout says that its call failed, and why" {
+    provide { TestHost } {
+        let text = every_layout().replace("\"type\":\"tool_result\"", "\"type\":\"tool_result\",\"is_error\":true")
+        let out = shown([], text)?
+        for heading in ["Bash failed\n  $ one\n    two\n    three\n", "Edit failed  /a\n    -a\n    -b\n    +c\n", "Write failed  /a\n    1\n    2\n    3\n", "Read failed  /a\n", "Agent failed  Look\n    1\n    2\n    3\n", "AskUserQuestion failed\n    1\n    2\n    3\n"] {
+            assert out.contains("Claude\n  $heading  │ 1\n  │ 2\n  │ 3\n")
+        }
+        assert shown(["--show=tools=short"], text)?.contains("\n  Bash failed  $ one two three\n  │ 1 2 3\n")
+    }
+}
+
+test "--no-group prints calls in their layouts, and results as text" {
+    provide { TestHost } {
+        let text = every_layout()
+        let out = shown(["--no-group"], text)?
+        assert out.starts_with("Claude\n  $ one\n    two\n    three\n\nTool result\n  │ 1\n  │ 2\n  │ 3\n\nClaude\n  Edit  /a\n    -a\n    -b\n    +c\n\nTool result\n  │ 1\n")
+        assert out.ends_with("\n\nClaude\n  AskUserQuestion\n    1\n    2\n    3\n\nTool result\n  │ 1\n  │ 2\n  │ 3\n")
+    }
+}
+
+test "control sequences are removed in every layout" {
+    provide { TestHost } {
+        let text = every_layout()
+        let clean = shown([], text)?
+        // Beside every value: a color, a window title, a one-byte control and a backspace.
+        let hostile = text.replace("1\\n2", "1\\u001b[31m\\n\\u001b]0;x\\u00072").replace("/a\"", "/\\u009b31ma\\b\"").replace("one", "\\u001b[2Jone").replace("\"-a\"", "\"-\\u001b[1ma\"").replace("4\\n5", "4\\u001b]8;;http://x\\u001b\\\\\\n5").replace("Look", "Lo\\u001b[0mok")
+        assert hostile != text
+        assert shown([], hostile)? == clean
+        assert shown(["--show=tools=short"], hostile)? == shown(["--show=tools=short"], text)?
     }
 }
 

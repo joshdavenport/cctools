@@ -56,15 +56,10 @@ pub struct Message {
 
 pub struct Block {
     kind: transcript.Kind,
-    /// The tool that a call is for; `""` in other blocks.
-    tool: str = "",
-    /// A call's input as `key: value` lines, or what any other block says, in Markdown. Empty only
-    /// for a call with no input, and for a result.
+    /// What it says, in Markdown. Empty only for a call or a result.
     text: str = "",
-    /// What the tool gave back, in a result or in a call that has its result. Empty if that's nothing.
-    output: Option<str> = .None,
-    /// Whether the call failed, in a call or its result. Known even if results aren't shown.
-    failed: bool = false,
+    /// The call or the result that it is, if it's either.
+    tool: Tool = Tool {},
 }
 
 /// A line that isn't a JSON record. Counts from 1.
@@ -115,24 +110,26 @@ priv fn Conversation.add_record(mut c: Conversation, record: transcript.Record) 
             .FoundTool(_) => continue,
         }
         let is_off = c.show.of(kind) == .Off
-        // A result that's off can still say that its call failed.
-        if is_off && (kind != .ToolResult || c.calls.is_empty()) { continue }
-        let .Some(block) = read_block(item, kind)? else { continue }
         let call_id = if item is .Block(b) { b.call_id()? } else { "" }
-        if kind == .ToolResult {
+        if kind == .ToolResult && item is .Block(b) {
             if c.find_call(record, call_id) is .Some(at) {
                 let last = c.sessions.len() - 1
-                c.sessions[last].messages[at.message].blocks[at.block].failed = block.failed
-                if !is_off { c.sessions[last].messages[at.message].blocks[at.block].output = move block.output }
+                // A result that's off can still say that its call failed.
+                if is_off {
+                    c.sessions[last].messages[at.message].blocks[at.block].tool.failed = b.failed()?
+                } else {
+                    c.sessions[last].messages[at.message].blocks[at.block].tool.add_result(b, record)?
+                }
                 c.calls.remove(call_id)
                 continue
             }
         }
         if is_off { continue }
+        let .Some(block) = read_block(item, kind)? else { continue }
         let author: Author = match kind {
             .User => if record.in_subagent()? { .Prompt } else { .Person },
             .Assistant | .Thinking | .ToolUse => .Claude,
-            .ToolResult => if block.failed { .FailedTool } else { .Tool },
+            .ToolResult => if block.tool.failed { .FailedTool } else { .Tool },
             .System => .System,
             .Meta => .Meta,
         }
@@ -153,18 +150,19 @@ priv fn read_block(item: transcript.Item, kind: transcript.Kind) -> Option<Block
         push_item(item, mut raw)?
         return .Some(Block { kind, text: clean(raw.view_of()) })
     }
-    if kind == .ToolUse {
-        b.push_input(mut raw)?
-        return .Some(Block { kind, tool: clean_line(b.tool()?), text: clean(raw.view_of()) })
-    }
-    if kind == .ToolResult {
-        let parts = b.output()?
-        while parts.next_item()? is .Some(part) { push_item(part, mut raw)? }
-        return .Some(Block { kind, output: .Some(clean(raw.view_of())), failed: b.failed()? })
-    }
+    if kind == .ToolUse { return .Some(Block { kind, tool: read_call(b)? }) }
+    if kind == .ToolResult { return .Some(Block { kind, tool: read_result(b)? }) }
     b.push_text(mut raw)?
     let text = clean(raw.view_of())
     if text.is_empty() { .None } else { .Some(Block { kind, text }) }
+}
+
+/// What a tool gave back, as text.
+pub fn output_text(result: transcript.Block) -> str fails { std.json.Bad } {
+    let raw = std.bytes.Bytes.new()
+    let parts = result.output()?
+    while parts.next_item()? is .Some(part) { push_item(part, mut raw)? }
+    clean(raw.view_of())
 }
 
 /// Appends an item as text, on a new line if `text` already holds any.

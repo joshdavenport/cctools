@@ -1,0 +1,243 @@
+namespace ccrender
+
+/// A tool call with the result it has, or a result alone, laid out for any format to draw. The tools
+/// people read most have layouts of their own, and the rest have a general one.
+pub struct Tool {
+    /// `""` for a result alone.
+    name: str = "",
+    /// What it's about, to go beside the name: the path of a file, or what an agent is for. `""` if
+    /// the steps say it all.
+    subject: str = "",
+    steps: Vec<Step> = [],
+    /// Whether the call failed. Known even if results aren't shown.
+    failed: bool = false,
+    priv fit: Fit = .General,
+}
+
+/// Something a tool was given, and what it gave back for that. A call has one, or one for each
+/// question that it asks.
+pub struct Step {
+    given: Vec<Part> = [],
+    /// `None` if there's no result to show. Empty if the result says nothing.
+    back: Option<Vec<Part>> = .None,
+}
+
+pub enum Part {
+    /// To be shown as it was written.
+    Text(str),
+    /// To be formatted.
+    Markdown(str),
+    /// A shell command.
+    Command(str),
+    /// `language` is a name or a file extension, `diff` for changes to files, or `""`. The first line
+    /// has a number if that's known.
+    Code { language: str, text: str, first_line: Option<u64> = .None },
+}
+
+/// The tool whose layout a call has. One given something unexpected has the general layout.
+@derive(Copy, Eq)
+priv enum Fit { General, Bash, Edit, Write, Read, Agent, Ask }
+
+pub fn read_call(call: transcript.Block) -> Tool fails { std.json.Bad } {
+    let name = call.tool()?
+    let fitted = try { fit_call(name, call.input()?)? } catch { std.json.Bad { .. } => .None }
+    if move fitted is .Some(tool) { return tool }
+    let raw = std.bytes.Bytes.new()
+    call.push_input(mut raw)?
+    let text = clean(raw.view_of())
+    Tool { name: clean_line(name), steps: [Step { given: if text.is_empty() { [] } else { [.Text(text)] } }] }
+}
+
+/// A result without its call. Nothing says which tool it's from.
+pub fn read_result(result: transcript.Block) -> Tool fails { std.json.Bad } {
+    Tool { steps: [Step { back: .Some(text_parts(output_text(result)?)) }], failed: result.failed()? }
+}
+
+pub fn Tool.has_back(t: Tool) -> bool {
+    for step in t.steps {
+        if step.back.is_some() { return true }
+    }
+    false
+}
+
+/// Puts a result under its call. `record` is the one the result is in.
+pub fn Tool.add_result(mut t: Tool, result: transcript.Block, record: transcript.Record) fails { std.json.Bad } {
+    t.failed = result.failed()?
+    // Why a call failed is only in the text.
+    if !t.failed {
+        let details = record.result_details()?
+        if details is .Some(d) && (try { t.fit_result(result, d)? } catch { std.json.Bad { .. } => false }) { return }
+    }
+    t.give_back(text_parts(output_text(result)?))
+}
+
+priv fn Tool.give_back(mut t: Tool, move back: Vec<Part>) {
+    if t.steps.len() == 1 { t.steps[0].back = .Some(back) } else { t.steps.push(Step { back: .Some(back) }) }
+}
+
+priv fn text_parts(text: str) -> Vec<Part> { if text.is_empty() { [] } else { [.Text(text.clone())] } }
+
+/// The call in its tool's own layout. `None` if that has none, or if the input isn't what it expects.
+priv fn fit_call(name: str, input: std.json.Cursor) -> Option<Tool> fails { std.json.Bad } {
+    if name == "Bash" {
+        let command = clean(input.field("command")?.as_str()?)
+        if command.is_empty() { return .None }
+        return .Some(Tool { name: name.clone(), steps: [Step { given: [.Command(command)] }], fit: .Bash })
+    }
+    if name == "Edit" {
+        let diff = replacement(input.field("old_string")?.as_str()?, input.field("new_string")?.as_str()?)
+        if diff.is_empty() { return .None }
+        return .Some(Tool { name: name.clone(), subject: path_in(input, "file_path")?, steps: [Step { given: [.Code { language: "diff", text: diff }] }], fit: .Edit })
+    }
+    if name == "Write" {
+        let path = path_in(input, "file_path")?
+        let text = clean_code(input.field("content")?.as_str()?)
+        return .Some(Tool { name: name.clone(), steps: [Step { given: if text.is_empty() { [] } else { [.Code { language: extension(path), text }] } }], subject: path, fit: .Write })
+    }
+    if name == "Read" { return .Some(Tool { name: name.clone(), subject: path_in(input, "file_path")?, steps: [Step {}], fit: .Read }) }
+    if name == "Agent" {
+        let prompt = clean(input.field("prompt")?.as_str()?)
+        if prompt.is_empty() { return .None }
+        return .Some(Tool { name: name.clone(), subject: clean_line(input.field("description")?.as_str()?), steps: [Step { given: [.Markdown(prompt)] }], fit: .Agent })
+    }
+    if name == "AskUserQuestion" {
+        let steps: Vec<Step> = []
+        let questions = input.field("questions")?
+        while questions.next_elem()? is .Some(q) {
+            let question = clean(q.field("question")?.as_str()?)
+            if question.is_empty() { return .None }
+            steps.push(Step { given: [.Text(question)] })
+        }
+        if steps.is_empty() { return .None }
+        return .Some(Tool { name: name.clone(), steps, fit: .Ask })
+    }
+    .None
+}
+
+/// The extension of the file at `path`, or `""`.
+priv fn extension(path: str) -> str { std.path.extension(path) ?? "" }
+
+/// Line numbers past this aren't real, and could overflow.
+priv const MAX_LINE: u64 = 1_000_000_000_000
+
+priv fn path_in(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } { clean_line(c.field(key)?.as_str()?) }
+
+/// A diff that replaces one text with another, with the lines they both start and end with as context.
+priv fn replacement(old: str, new: str) -> str {
+    let before = old.lines()
+    let after = new.lines()
+    let shorter = std.num.min(before.len(), after.len())
+    let top = 0
+    while top < shorter && before[top] == after[top] { top += 1 }
+    let bottom = 0
+    while bottom < shorter - top && before[before.len() - 1 - bottom] == after[after.len() - 1 - bottom] { bottom += 1 }
+    let lines = [" $line" for line in before.view_of()[..top]]
+    for line in before.view_of()[top..before.len() - bottom] { lines.push("-$line") }
+    for line in after.view_of()[top..after.len() - bottom] { lines.push("+$line") }
+    for line in before.view_of()[before.len() - bottom..] { lines.push(" $line") }
+    clean_code(std.text.join(lines, "\n"))
+}
+
+/// Adds a result as the call's layout shows it. `false`, with nothing added, if it has no more to
+/// show than the result's text, or isn't what the layout expects.
+priv fn Tool.fit_result(mut t: Tool, result: transcript.Block, details: std.json.Cursor) -> bool fails { std.json.Bad } {
+    match t.fit {
+        .General => return false,
+        .Bash => {
+            let .Some(edits) = details.opt_field("bashEditDiff")? else { return false }
+            let diff = std.bytes.Bytes.new()
+            let files = edits.field("files")?
+            while files.next_elem()? is .Some(file) { push_file_diff(file, mut diff)? }
+            if diff.is_empty() { return false }
+            let back = text_parts(output_text(result)?)
+            back.push(.Code { language: "diff", text: clean_code(diff.view_of()) })
+            let more = edits.u64_or("moreFiles", 0)?
+            if more > 0 { back.push(.Text("and $more more ${if more == 1 { "file" } else { "files" }}")) }
+            t.give_back(move back)
+        }
+        .Edit => {
+            let diff = std.bytes.Bytes.new()
+            push_hunks(details.field("structuredPatch")?, mut diff)?
+            if diff.is_empty() { return false }
+            // The patch is what was asked for with its place in the file, so there's no more to show.
+            t.steps = [Step { given: [.Code { language: "diff", text: clean_code(diff.view_of()) }] }]
+        }
+        // It says that the file was written, which is all there is to say.
+        .Write => { let _ = details.field("filePath")?.as_str()? }
+        .Read => {
+            let file = details.field("file")?
+            let text = clean_code(file.field("content")?.as_str()?)
+            let first = file.field("startLine")?.as_u64()?
+            if text.is_empty() || first > MAX_LINE { return false }
+            t.give_back([.Code { language: extension(t.subject), text, first_line: .Some(first) }])
+        }
+        .Agent => {
+            let status = details.field("status")?.as_str()?
+            if status == "async_launched" {
+                t.give_back([.Text("Launched")])
+            } else if status == "completed" {
+                let answer = agent_answer(details)?
+                t.give_back(if answer.is_empty() { [.Text("Finished")] } else { [.Text("Finished"), .Markdown(answer)] })
+            } else {
+                return false
+            }
+        }
+        .Ask => {
+            let answers = details.field("answers")?
+            let annotations = details.opt_field("annotations")?
+            let steps: Vec<Step> = []
+            for step in t.steps {
+                let .Some(question) = question_key(step, answers)? else { return false }
+                let back = text_parts(clean(answers.field(question)?.as_str()?))
+                // What the person typed beside the option they picked.
+                if annotations is .Some(a) && a.opt_field(question)? is .Some(note) { back.append_move(text_parts(clean(note.str_or("notes", "")?))) }
+                steps.push(Step { given: step.given.clone(), back: .Some(back) })
+            }
+            t.steps = steps
+        }
+    }
+    true
+}
+
+/// The key that `by_question` has for the question a step asks, which has been cleaned in the step.
+priv fn question_key(step: Step, by_question: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let rest = by_question
+    while rest.next_field()? is .Some(f) {
+        let key = std.json.key_str(f.key_raw)?
+        let question = clean(key)
+        for part in step.given {
+            if part is .Text(text) && text == question { return .Some(key) }
+        }
+    }
+    .None
+}
+
+/// What an agent said when it finished, in Markdown.
+priv fn agent_answer(details: std.json.Cursor) -> str fails { std.json.Bad } {
+    // An agent can send its answer as a message instead. `content` is then only a note about that.
+    if details.opt_field("handbackReport")? is .Some(report) { return clean(report.field("text")?.as_str()?) }
+    let texts: Vec<str> = []
+    let blocks = details.field("content")?
+    while blocks.next_elem()? is .Some(block) { texts.push(block.field("text")?.as_str()?) }
+    clean(std.text.join(texts, "\n\n"))
+}
+
+/// Appends what changed in a file, as `diff -u` would print it.
+priv fn push_file_diff(file: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let path = clean_line(file.field("filePath")?.as_str()?)
+    out.push_str("--- ${if file.bool_or("created", false)? { "/dev/null" } else { path }}\n")
+    out.push_str("+++ ${if file.bool_or("deleted", false)? { "/dev/null" } else { path }}\n")
+    push_hunks(file.field("hunks")?, mut out)?
+}
+
+priv fn push_hunks(hunks: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let rest = hunks
+    while rest.next_elem()? is .Some(hunk) {
+        out.push_str("@@ -${hunk.field("oldStart")?.as_u64()?},${hunk.field("oldLines")?.as_u64()?} +${hunk.field("newStart")?.as_u64()?},${hunk.field("newLines")?.as_u64()?} @@\n")
+        let lines = hunk.field("lines")?
+        while lines.next_elem()? is .Some(line) {
+            out.push_str(line.as_str()?)
+            out.push_byte('\n')
+        }
+    }
+}

@@ -15,7 +15,8 @@ ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context 
 much Claude read to write the reply. A message is from You or Claude; in a subagent's transcript
 it can be a Prompt that Claude wrote to it, and the title bar ends with the subagent's own ID.
 The rest are named System prompt, Added by Claude Code, and Tool result, for a result shown
-without its call. A result otherwise goes under its call, with a │ beside it.
+without its call. A result otherwise goes under its call, with a │ beside it. A call starts with
+the tool's name, or with $ for a shell command. Edits, and files a command changed, are diffs.
 
 Options:
   --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
@@ -23,8 +24,9 @@ Options:
                      defaults. Types:
                      user, assistant, thinking, tool-use, tool-result, system,
                      meta (text that Claude Code added), tools (tool-use,tool-result), all
-  --max-lines N    Lines to print of each tool call's input, and of its output, counted after
-                     wrapping. Default: 20. Other types are only cut by TYPE=short
+  --max-lines N    Lines to print of each tool call's input, of its output, and of the changes it
+                     made to files, counted after wrapping. Default: 20. Other types are only
+                     cut by TYPE=short
   --no-limit       Print all of a tool's input and output
   --no-group       Print each transcript record by itself, without joining the parts of a reply
                      or putting results under their calls
