@@ -13,7 +13,8 @@ ccgrep -i 'rate limit' --since 1w  # what you and Claude said about rate limits 
 You need Blood 0.0.19 and [just](https://just.systems) (`brew install just`).
 
 ```sh
-just install  # build, and copy to ~/.local/bin
+blood pkg fetch  # download dependencies, once per clone
+just install     # build, and copy to ~/.local/bin
 ```
 
 ## Working on it
