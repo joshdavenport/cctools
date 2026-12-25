@@ -1,0 +1,42 @@
+namespace ccrender
+
+/// Adds a block of code as it was written, indented, under its language. `info` is the text after
+/// the opening fence, which starts with the language. Code in a language `syntax` doesn't know is
+/// plain.
+pub fn write_code(mut page: Page, info: str, code: str, base: Style) {
+    if !info.is_empty() {
+        let label = Styled {}
+        label.push(info, Style { dim: true })
+        page.text(label)
+    }
+    page.enter("  ", true)
+    let lexer = syntax.start(language(info))
+    let spans: Vec<syntax.Span> = []
+    for line in code.lines() {
+        syntax.lex_line(mut lexer, line, mut spans)
+        let row = Styled {}
+        for s in spans { row.push(line[s.start..s.end].clone(), tone_style(s.tone, base)) }
+        page.row(row)
+    }
+    page.leave()
+}
+
+/// The first word, as in `rust,ignore` or `js title="a.js"`.
+priv fn language(info: str) -> str {
+    let end = 0
+    while end < info.len() && info.byte(end) != ' ' && info.byte(end) != ',' && info.byte(end) != '{' { end += 1 }
+    info[..end].clone()
+}
+
+priv fn tone_style(tone: syntax.Tone, base: Style) -> Style {
+    match tone {
+        .Keyword => Style { hue: .Magenta, ..base },
+        .StringLit | .Addition => Style { hue: .Green, ..base },
+        .Deletion => Style { hue: .Red, ..base },
+        .Number | .Constant => Style { hue: .Yellow, ..base },
+        .Type | .Info => Style { hue: .Cyan, ..base },
+        .Function => Style { hue: .Blue, ..base },
+        .Comment => Style { dim: true, ..base },
+        .Plain | .Space | .Property | .Parameter | .Variable | .Operator | .Punctuation => base,
+    }
+}

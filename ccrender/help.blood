@@ -4,7 +4,7 @@ priv const HELP: str = r#"Usage: ccrender [OPTIONS] [FILE...]
 
 Print Claude Code transcripts for reading: what people wrote and what Claude wrote. Takes
 transcript JSONL from files, or from standard input when there are none, such as records
-found by ccgrep.
+found by ccgrep. Markdown is formatted, and code is highlighted.
 
 Each message has a name line, and each session a title bar:
 

@@ -1,23 +1,38 @@
 namespace ccrender
 
-/// The rows `line` takes up when wrapped to `width` columns, without the spaces they break at.
+/// Where a row of wrapped text starts and ends in it.
+@derive(Copy)
+pub struct Row { start: u64, end: u64 }
+
+/// The rows `text` takes up when wrapped to `width` columns, without the spaces they break at.
 /// It breaks at spaces, and beside wide characters such as Chinese ones, which are written
 /// without spaces. A longer word, such as a link, keeps a row to itself, so it can be copied.
-pub fn wrap(line: str, width: u64) -> Vec<str> {
-    let rows = []
-    let from = 0
+pub fn wrap(text: str, width: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let start = 0
+    loop {
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        wrap_line(mut rows, text, start, end, width)
+        if end == text.len() { break }
+        start = end + 1
+    }
+    rows
+}
+
+priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u64) {
+    let from = start
     // The last place the row can end, and where the next would start. None yet if equal to `from`.
-    let cut = 0
-    let resume = 0
+    let cut = from
+    let resume = from
     let used = 0
-    let at = 0
+    let at = from
     let after_space = true
     let after_wide = false
     // Indentation isn't a place to break.
     let indented = true
-    while at < line.len() {
-        let c = line.cluster_at(at)
-        let is_space = line.byte(at) == ' '
+    while at < end {
+        let c = text.cluster_at(at)
+        let is_space = text.byte(at) == ' '
         if is_space {
             if !indented {
                 if !after_space { cut = at }
@@ -30,10 +45,10 @@ pub fn wrap(line: str, width: u64) -> Vec<str> {
                 resume = at
             }
             if used + c.width > width && cut > from {
-                rows.push(line[from..cut].clone())
+                rows.push(Row { start: from, end: cut })
                 from = resume
                 cut = from
-                used = line.str_width_range(from, at)
+                used = text.str_width_range(from, at)
             }
             indented = false
             after_wide = is_wide
@@ -42,8 +57,14 @@ pub fn wrap(line: str, width: u64) -> Vec<str> {
         used += c.width
         at = c.end
     }
-    rows.push(line[from..].trim_end())
-    rows
+    rows.push(Row { start: from, end: from + text[from..end].trim_end().len() })
+}
+
+/// The columns the widest row takes up.
+pub fn widest(text: str, rows: [Row]) -> u64 {
+    let most = 0
+    for r in rows { most = std.num.max(most, text.str_width_range(r.start, r.end)) }
+    most
 }
 
 /// Tabs as spaces, to the next multiple of 4 columns: a terminal's own tab stops ignore indentation.

@@ -3,14 +3,10 @@ namespace ccrender
 /// How the terminal output looks.
 pub struct Layout { width: u64, color: bool, fields: Fields, home: str }
 
-// From the terminal's own palette, so they suit its theme.
-priv const PERSON: str = "\x1b[1;36m"
-priv const CLAUDE: str = "\x1b[1;35m"
-priv const TITLE: str = "\x1b[1m"
-priv const DIM: str = "\x1b[2m"
-priv const RESET: str = "\x1b[0m"
-
-priv const INDENT: str = "  "
+priv const PERSON: Style = Style { bold: true, hue: .Cyan }
+priv const CLAUDE: Style = Style { bold: true, hue: .Magenta }
+priv const TITLE: Style = Style { bold: true }
+priv const DIM: Style = Style { dim: true }
 
 pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std.sys.Clock } {
     for session in c.sessions {
@@ -48,7 +44,7 @@ priv fn write_bar(mut out: str, title: str, layout: Layout) {
 }
 
 priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
-    let (name, color) = match m.author {
+    let (name, style) = match m.author {
         .Person => ("You", PERSON),
         .Claude => ("Claude", CLAUDE),
         .Prompt => ("Prompt", PERSON),
@@ -63,11 +59,11 @@ priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clo
     for d in origin { details.push("  $d") }
     for d in cost { details.push("  $d") }
     if name.len() + details.str_width() <= layout.width {
-        out.push(paint(name, color, layout))
+        out.push(paint(name, style, layout.color))
         write_line(mut out, details, DIM, layout)
         return
     }
-    write_line(mut out, name, color, layout)
+    write_line(mut out, name, style, layout)
     write_stacked(mut out, origin, layout)
     write_stacked(mut out, cost, layout)
 }
@@ -84,28 +80,15 @@ priv fn write_stacked(mut out: str, details: [str], layout: Layout) {
 }
 
 priv fn write_texts(mut out: str, m: Message, layout: Layout) {
-    let width = if layout.width > INDENT.len() { layout.width - INDENT.len() } else { 1 }
     for i in 0..m.texts.len() {
         if i > 0 { out.push("\n") }
-        for line in m.texts[i].lines() {
-            for row in wrap(expand_tabs(line), width) {
-                if !row.is_empty() {
-                    out.push(INDENT)
-                    out.push(row)
-                }
-                out.push("\n")
-            }
-        }
+        write_markdown(mut out, m.texts[i], layout.width, layout.color)
     }
 }
 
-priv fn write_line(mut out: str, text: str, color: str, layout: Layout) {
-    out.push(paint(text, color, layout))
+priv fn write_line(mut out: str, text: str, style: Style, layout: Layout) {
+    out.push(paint(text, style, layout.color))
     out.push("\n")
-}
-
-priv fn paint(text: str, color: str, layout: Layout) -> str {
-    if layout.color && !text.is_empty() { "$color$text$RESET" } else { text.clone() }
 }
 
 /// A rounded count: `850`, `212k`, `1.2M`.

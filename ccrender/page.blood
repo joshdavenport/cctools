@@ -1,0 +1,94 @@
+namespace ccrender
+
+/// Rows of text, indented by the lists and quotes they are in, with blank lines between blocks.
+pub struct Page {
+    out: str = "",
+    priv width: u64,
+    priv color: bool,
+    priv indent: u64,
+    /// What the next row starts with: its indentation, or the markers of the list items it opens.
+    priv lead: str,
+    /// Whether `lead` has a marker, which has to be printed even if its item is empty.
+    priv marked: bool = false,
+    priv levels: Vec<Level> = [],
+    /// Whether nothing has been added at this level yet.
+    priv fresh: bool = true,
+    /// Whether a blank line comes before the next row.
+    priv gap: bool = false,
+}
+
+/// What something nested returns to when it ends.
+@derive(Copy)
+priv struct Level { indent: u64, tight: bool }
+
+/// The indentation of everything a message says.
+priv const INDENT: u64 = 2
+
+pub fn Page.new(width: u64, color: bool) -> Page { Page { width, color, indent: INDENT, lead: " ".repeat(INDENT) } }
+
+/// The columns left for text.
+pub fn Page.room(p: Page) -> u64 { if p.width > p.indent { p.width - p.indent } else { 1 } }
+
+/// Starts a block. The ones in a tight list have no blank lines between them.
+pub fn Page.block(mut p: Page) {
+    let n = p.levels.len()
+    if !p.fresh && !(n > 0 && p.levels[n - 1].tight) { p.gap = true }
+    p.fresh = false
+}
+
+/// Indents what follows, up to [[Page.leave]]. Its first row starts with `marker`, and the others
+/// are indented by as much.
+pub fn Page.enter(mut p: Page, marker: str, tight: bool) {
+    p.levels.push(Level { indent: p.indent, tight })
+    // Deep nesting stops at half the width, to leave room for text.
+    let most = INDENT + (if p.width > INDENT { (p.width - INDENT) / 2 } else { 0 })
+    let width = marker.str_width()
+    p.indent = std.num.max(p.indent, std.num.min(p.indent + width, most))
+    if !p.marked { p.lead = " ".repeat(if p.indent > width { p.indent - width } else { 0 }) }
+    p.lead.push(marker)
+    if !marker.trim().is_empty() { p.marked = true }
+    p.fresh = true
+}
+
+pub fn Page.leave(mut p: Page) {
+    p.indent = (p.levels.pop() ?? Level { indent: INDENT, tight: false }).indent
+    if !p.marked { p.lead = " ".repeat(p.indent) }
+    p.fresh = false
+}
+
+/// Ends an item of a list, leaving the list itself open for [[Page.next_item]] or [[Page.leave]].
+/// The marker of an empty one still gets a row.
+pub fn Page.end_item(mut p: Page) { if p.marked { p.row(Styled {}) } }
+
+/// Leaves the item before, and starts another. Tells whether the list is tight.
+pub fn Page.next_item(mut p: Page) -> bool {
+    let n = p.levels.len()
+    let tight = n > 0 && p.levels[n - 1].tight
+    p.leave()
+    if !tight { p.gap = true }
+    tight
+}
+
+/// Adds one row as it is, however long.
+pub fn Page.row(mut p: Page, line: Styled) {
+    if p.gap && !p.out.is_empty() { p.out.push("\n") }
+    p.gap = false
+    if !line.text.trim().is_empty() {
+        p.out.push(p.lead)
+        p.out.push(line.painted(p.color))
+    } else if p.marked {
+        p.out.push(p.lead.trim_end())
+    }
+    p.out.push("\n")
+    p.lead = " ".repeat(p.indent)
+    p.marked = false
+}
+
+/// Adds text, wrapped.
+pub fn Page.text(mut p: Page, text: Styled) {
+    for r in wrap(text.text, p.room()) {
+        let row = Styled {}
+        row.push_part(text, r.start, r.end)
+        p.row(row)
+    }
+}

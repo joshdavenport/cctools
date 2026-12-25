@@ -30,3 +30,21 @@ priv fn push_printable(mut out: std.bytes.Bytes, line: [u8]) {
         if (b >= 0x20 && b != 0x7f) || b == '\t' { out.push_byte(b) }
     }
 }
+
+/// One line of text that Markdown has decoded. That can bring control characters back, from
+/// entities such as `&#27;`.
+pub fn printable(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let at = 0
+    while at < raw.len() {
+        let b = raw[at]
+        if b == '\n' || b == '\t' {
+            out.push_byte(' ')
+        } else if b >= 0x20 && b != 0x7f {
+            // The rest of these take up two bytes.
+            if ansi.is_control(raw, at) { at += 1 } else { out.push_byte(b) }
+        }
+        at += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

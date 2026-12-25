@@ -347,7 +347,7 @@ fn text_rows(width: str, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.
 test "text wraps at spaces, measured in columns" {
     provide { TestHost } {
         assert text_rows("12", "one two  three four")? == "  one two\n  three four\n"
-        assert text_rows("12", "    indented text stays")? == "      indented\n  text stays\n"
+        assert text_rows("12", "a\\n    indented text stays")? == "  a\n      indented\n  text stays\n"
         assert text_rows("12", "caf\u{e9} cr\u{e8}me na\u{ef}ve")? == "  caf\u{e9} cr\u{e8}me\n  na\u{ef}ve\n"
         // Six characters of two columns each, with no spaces to break at.
         assert text_rows("12", "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\u{597d}")? == "  \u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\n  \u{597d}\n"
@@ -359,6 +359,169 @@ test "text wraps at spaces, measured in columns" {
 test "a word longer than the width stays whole, so a link can be copied" {
     provide { TestHost } {
         assert text_rows("20", "see https://example.com/a/long/path for more")? == "  see\n  https://example.com/a/long/path\n  for more\n"
+    }
+}
+
+/// [[text_rows]], in color.
+fn colored_rows(width: str, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(human(M1, "2026-12-20T14:02:00.000Z", text))
+    let out = ran(["--fields=none", "--color=always", "--width", width.clone()])?.out
+    let name = "\x1b[1;36mYou\x1b[0m\n"
+    out[(out.find(name) ?? 0) + name.len()..].clone()
+}
+
+test "headings, emphasis and inline code are styled, and keep the marks that matter without color" {
+    provide { TestHost } {
+        let text = r#"# Big *plan*\n## Next\n### Then\nUse **bold**, *italic*, ***both***, ~~gone~~ and `a  b`."#
+        assert colored_rows("60", text)? == "  \x1b[1;4mBig \x1b[0m\x1b[1;3;4mplan\x1b[0m\n\n  \x1b[1;4mNext\x1b[0m\n\n  \x1b[1mThen\x1b[0m\n\n  Use \x1b[1mbold\x1b[0m, \x1b[3mitalic\x1b[0m, \x1b[1;3mboth\x1b[0m, \x1b[2;9mgone\x1b[0m and \x1b[36ma  b\x1b[0m.\n"
+        assert text_rows("60", text)? == r#"  # Big plan
+
+  ## Next
+
+  ### Then
+
+  Use bold, italic, both, ~~gone~~ and `a  b`.
+"#
+    }
+}
+
+test "line breaks and indentation stay as they were written" {
+    provide { TestHost } {
+        assert text_rows("60", r#"def f():\n    return *1*\n\n> a\n>   b\nc"#)? == "  def f():\n      return 1\n\n    a\n      b\n    c\n"
+    }
+}
+
+test "a link's address follows its text" {
+    provide { TestHost } {
+        let text = r#"See [the *docs*](https://x.dev/a) or <https://x.dev>, [https://x.dev/b](https://x.dev/b), <jo@x.dev>, [me](mailto:me@x.dev), [me@x.dev](mailto:me@x.dev), ![a cat](cat.png), [none]()."#
+        assert text_rows("400", text)? == "  See the docs (https://x.dev/a) or https://x.dev, https://x.dev/b, jo@x.dev, me (mailto:me@x.dev), me@x.dev, [image: a cat] (cat.png), none.\n"
+        assert colored_rows("60", "[a](/b) https://x.dev")? == "  \x1b[4ma\x1b[0m\x1b[2m (/b)\x1b[0m \x1b[4mhttps://x.dev\x1b[0m\n"
+        // The address is measured with the rest, and never split.
+        assert text_rows("16", "go to [this page](https://x.dev/long/path)")? == "  go to this\n  page\n  (https://x.dev/long/path)\n"
+    }
+}
+
+test "a link defined on a line of its own keeps that line" {
+    provide { TestHost } {
+        // The parser takes this for a link's address, though nothing links to it.
+        assert text_rows("60", "[ERROR]: timeout")? == "  [ERROR]: timeout\n"
+        assert text_rows("60", r#"See [it][1].\n\n- [b]: /b\n- c\n\n[1]: https://x.dev"#)? == "  See it (https://x.dev).\n\n  - [b]: /b\n  - c\n\n  [1]: https://x.dev\n"
+        assert text_rows("60", r#"[ERROR]: timeout\nretrying"#)? == "  [ERROR]: timeout\n\n  retrying\n"
+    }
+}
+
+test "lists keep their numbers, nesting and checkboxes, with wrapped rows under the text" {
+    provide { TestHost } {
+        let text = r#"Steps:\n\n9. nine is a long one\n10. ten\n    - [x] done and dusted\n    - [ ] to do\n\nAfter\n\n* loose\n\n  more\n\n* -\n* - deep"#
+        assert text_rows("22", text)? == r#"  Steps:
+
+  9. nine is a long
+     one
+  10. ten
+      - [x] done and
+            dusted
+      - [ ] to do
+
+  After
+
+  - loose
+
+    more
+
+  - -
+
+  - - deep
+"#
+        // Indentation stops at half the width, and the text goes on.
+        assert text_rows("12", r#"- a\n  - b\n    - c\n      - d d d d"#)? == "  - a\n    - b\n     - c\n     - d d d\n       d\n"
+    }
+}
+
+test "quotes are indented, and dim in color" {
+    provide { TestHost } {
+        assert text_rows("16", r#"Said:\n> one two three\n>\n> > *four*\n\nend"#)? == "  Said:\n\n    one two\n    three\n\n      four\n\n  end\n"
+        assert colored_rows("60", "> a *b* `c`")? == "    \x1b[2ma \x1b[0m\x1b[2;3mb\x1b[0m\x1b[2m \x1b[0m\x1b[2;36mc\x1b[0m\n"
+        assert text_rows("60", ">")? == "  >\n"
+    }
+}
+
+test "a rule is a line across the text" {
+    provide { TestHost } {
+        assert text_rows("12", r#"a\n\n---\n\nb"#)? == "  a\n\n  ──────────\n\n  b\n"
+    }
+}
+
+test "HTML is shown as it was written" {
+    provide { TestHost } {
+        assert text_rows("60", r#"<div>\n  <b>x</b>\n</div>\n\na <br> b"#)? == "  <div>\n    <b>x</b>\n  </div>\n\n  a <br> b\n"
+    }
+}
+
+test "code keeps its lines and spacing, however long, under its language" {
+    provide { TestHost } {
+        let text = r#"Run:\n```sh\nls  -l   /a/long/path\n\n\tgo\n```\n1. x\n   ```\n   y\n   ```"#
+        assert text_rows("12", text)? == "  Run:\n\n  sh\n    ls  -l   /a/long/path\n\n        go\n\n  1. x\n       y\n"
+        // Text after an opening fence isn't lost.
+        assert text_rows("60", r#"```error: it broke\nhere```"#)? == "  error: it broke\n    here```\n"
+    }
+}
+
+test "code is highlighted if its language is known" {
+    provide { TestHost } {
+        let shown = colored_rows("60", r#"```ts\nconst a = \"b\" // c\n```"#)?
+        assert shown == "  \x1b[2mts\x1b[0m\n    \x1b[35mconst\x1b[0m a = \x1b[32m\"b\"\x1b[0m \x1b[2m// c\x1b[0m\n"
+        assert colored_rows("60", r#"```diff\n-a\n+b\n```"#)? == "  \x1b[2mdiff\x1b[0m\n    \x1b[31m-a\x1b[0m\n    \x1b[32m+b\x1b[0m\n"
+        assert colored_rows("60", r#"```toml\nconst = \"b\"\n```"#)? == "  \x1b[2mtoml\x1b[0m\n    const = \"b\"\n"
+        assert colored_rows("60", r#"```\nconst a = \"b\"\n```"#)? == "    const a = \"b\"\n"
+        assert colored_rows("60", r#"```rust,ignore\nfn\n```"#)? == "  \x1b[2mrust,ignore\x1b[0m\n    \x1b[35mfn\x1b[0m\n"
+    }
+}
+
+test "a table is lined up, with wrapped cells if it's too wide" {
+    provide { TestHost } {
+        let text = r#"Here:\n| Name | Count | Notes |\n|:--|--:|:-:|\n| `a\\|b` | 5 | \u4f60\u597d |\n| **bold** | 1000 | mid | extra |\n| short |"#
+        assert text_rows("60", text)? == r#"  Here:
+
+  Name   Count  Notes
+  ─────  ─────  ─────  ─────
+  `a|b`      5  你好
+  bold    1000   mid   extra
+  short
+"#
+        assert colored_rows("60", r#"| a |\n|--|\n| *b* |"#)? == "  \x1b[1ma\x1b[0m\n  \x1b[2m─\x1b[0m\n  \x1b[3mb\x1b[0m\n"
+        assert text_rows("26", r#"| Key | Meaning |\n|--|--|\n| one | the very first of them |\n| two | next |"#)? == r#"  Key  Meaning
+  ───  ───────────────────
+  one  the very first of
+       them
+
+  two  next
+"#
+    }
+}
+
+test "a table too wide even for wrapped cells is a list of its rows" {
+    provide { TestHost } {
+        let text = r#"| Option | Where |  |\n|--|--|--|\n| `--width` | https://x.dev/a/long/path | x |\n| b | | y |"#
+        assert text_rows("24", text)? == r#"  Option: `--width`
+  Where:
+  https://x.dev/a/long/path
+  x
+
+  Option: b
+  y
+"#
+        assert text_rows("8", r#"| Option | Where |\n|--|--|"#)? == "  Option\n  Where\n"
+    }
+}
+
+test "control sequences written as entities, in links or beside code are removed too" {
+    provide { TestHost } {
+        // &#27; is an escape and &#155; its one-byte form.
+        assert text_rows("60", "a&#27;[31mb&#155;c&#7;d&#10;e")? == "  a[31mbcd e\n"
+        assert text_rows("60", "[a](http://x&#27;&#155;y) ![b](z&#27;)")? == "  a (http://xy) [image: b] (z)\n"
+        assert text_rows("60", r#"| &#27;a |\n|--|\n| &#155;b |"#)? == "  a\n  ─\n  b\n"
+        let shown = colored_rows("60", r#"```t\u001b[31ms&#27;\na\u001b[2Jb\u009b31mc&#27;\n```"#)?
+        assert shown == "  \x1b[2mts&#27;\x1b[0m\n    abc&#27;\n"
     }
 }
 

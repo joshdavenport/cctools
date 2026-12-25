@@ -1,0 +1,85 @@
+namespace ccrender
+
+/// A color from the terminal's own palette, so that it suits the reader's theme.
+@derive(Copy, Eq)
+pub enum Hue { Default, Red, Green, Yellow, Blue, Magenta, Cyan }
+
+@derive(Copy, Eq)
+pub struct Style {
+    bold: bool = false,
+    dim: bool = false,
+    italic: bool = false,
+    underline: bool = false,
+    strike: bool = false,
+    hue: Hue = .Default,
+}
+
+pub const PLAIN: Style = Style {}
+
+/// `text` as the terminal should get it.
+pub fn paint(text: str, style: Style, color: bool) -> str {
+    if !color || text.is_empty() || style == PLAIN { return text.clone() }
+    let codes: Vec<str> = []
+    if style.bold { codes.push("1") }
+    if style.dim { codes.push("2") }
+    if style.italic { codes.push("3") }
+    if style.underline { codes.push("4") }
+    if style.strike { codes.push("9") }
+    match style.hue {
+        .Default => (),
+        .Red => codes.push("31"),
+        .Green => codes.push("32"),
+        .Yellow => codes.push("33"),
+        .Blue => codes.push("34"),
+        .Magenta => codes.push("35"),
+        .Cyan => codes.push("36"),
+    }
+    "\x1b[${std.text.join(codes, ";")}m$text\x1b[0m"
+}
+
+/// Text with styles, kept apart from them so that it can be measured and wrapped as plain text.
+pub struct Styled { text: str = "", priv runs: Vec<Run> = [] }
+
+/// The style from the end of the run before up to `end`.
+@derive(Copy)
+priv struct Run { end: u64, style: Style }
+
+pub fn Styled.push(mut s: Styled, text: str, style: Style) {
+    if text.is_empty() { return }
+    s.text.push(text)
+    let end = s.text.len()
+    let last = s.runs.len()
+    if last > 0 && s.runs[last - 1].style == style {
+        s.runs[last - 1].end = end
+    } else {
+        s.runs.push(Run { end, style })
+    }
+}
+
+/// Adds the part of `other` between two offsets.
+pub fn Styled.push_part(mut s: Styled, other: Styled, start: u64, end: u64) {
+    // The first run that reaches past `start`: a long text has many runs, and is added row by row.
+    let i = 0
+    let hi = other.runs.len()
+    while i < hi {
+        let mid = i + (hi - i) / 2
+        if other.runs[mid].end > start { hi = mid } else { i = mid + 1 }
+    }
+    let at = start
+    while at < end {
+        let to = std.num.min(other.runs[i].end, end)
+        s.push(other.text[at..to], other.runs[i].style)
+        at = to
+        i += 1
+    }
+}
+
+pub fn Styled.painted(s: Styled, color: bool) -> str {
+    let out = ""
+    let at = 0
+    for run in s.runs {
+        out.push(paint(s.text[at..run.end].clone(), run.style, color))
+        at = run.end
+    }
+    out
+}

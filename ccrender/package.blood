@@ -4,7 +4,9 @@ Package {
     entry: "ccrender.main"
     deps: [
         Dep { name: "ansi", source: .Blood }
+        Dep { name: "md", source: .Blood }
         Dep { name: "options", source: .Path { path: "../options" } }
+        Dep { name: "syntax", source: .Blood }
         Dep { name: "transcript", source: .Path { path: "../transcript" } }
     ]
 }
