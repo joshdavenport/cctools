@@ -22,6 +22,8 @@ pattern requires in the raw bytes, and decodes JSON only for records that contai
 ## Working on it
 
 ```sh
-blood check && blood test
-blood build ccgrep.main -o ./ccgrep --opt 3 && install -m 755 ccgrep ~/.local/bin/ccgrep
+make verify   # typecheck, lint and test
+make install  # build and copy to ~/.local/bin
 ```
+
+`make` lists the rest.
