@@ -6,12 +6,24 @@ const PROJ: str = "/home/jo/.claude/projects/-home-jo-src-app"
 const S1: str = "11111111-aaaa-4000-8000-000000000001"
 const S2: str = "22222222-bbbb-4000-8000-000000000002"
 
-/// A machine in memory: empty disk, captured output, UTC clock.
-bundle TestHost = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic }
+layer StdoutReader.Pager: StdoutReader { fn name() -> str { "less" } }
+layer StdoutReader.Ccrender: StdoutReader { fn name() -> str { "ccrender" } }
+
+/// A shell that becomes ccrender between the first time it's asked and the second.
+layer StdoutReader.Starting: StdoutReader {
+    let asked: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    fn name() -> str { if asked.replace(true) { "ccrender" } else { "zsh" } }
+}
+
+/// A machine in memory, with an empty disk and captured output. Tests add a clock and a reader.
+bundle Machine = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic }
+
+/// The usual machine: on UTC, its output going to a pager.
+bundle TestHost = { Machine, std.sys.Clock.Test, StdoutReader.Pager }
 
 struct Ran { code: u8, out: str, err: str }
 
-fn ran(args: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+fn ran(args: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, StdoutReader, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
     std.sys.Env.Test.set("HOME", "/home/jo")
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
@@ -200,7 +212,7 @@ test "most recently active session first, oldest message first within it" {
 }
 
 test "headers show the real project directory and local time" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, East, std.tasks.Tasks.Deterministic } {
+    provide { Machine, East, StdoutReader.Pager } {
         put_sessions()?
         let out = ran(["needle [EF]"])?.out
         assert out == "$S2  ~/src/app/.wt/x  2026-12-21 01:30  user\nneedle E\n$S3  /opt/tool  2026-12-10 14:00  user\nneedle F\n"
@@ -377,8 +389,115 @@ test "an unknown or ambiguous --id exits 2" {
     }
 }
 
+test "--session alone prints the whole conversation" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "--session", S1])?.out == "one\nneedle A\ntwo\nthree\nneedle B\nfour\nneedle C, needle D\n"
+        assert ran(["-h", "--session", S1, "-t", "tool-use"])?.out == "Bash\ncommand: needle\n"
+        assert ran(["--session", S1, "-o"])?.err == "ccgrep: -o needs a pattern\n"
+        assert ran(["-d", "/opt/tool"])?.err == "ccgrep: no pattern given; see ccgrep --help\n"
+    }
+}
+
+/// One line of the reply `msg`, which Claude Code writes one block at a time.
+fn part(msg: str, ts: str, block: str) -> str {
+    rec(ts, "\"message\":{\"id\":\"$msg\",\"role\":\"assistant\",\"content\":[$block]},\"type\":\"assistant\"")
+}
+
+fn call(id: str, command: str) -> str { "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"Bash\",\"input\":{\"command\":\"$command\"}}" }
+
+fn result(call: str, ts: str, content: str) -> str {
+    rec(ts, "\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$call\",\"content\":$content}]}")
+}
+
+/// A reply that says something and makes two calls at once, the second returning only an image.
+fn tool_reply() -> Vec<str> {
+    [
+        human("2026-12-01T09:00:00.000Z", "start"),
+        part("msg_1", "2026-12-01T09:01:00.000Z", r#"{"type":"thinking","thinking":""}"#),
+        part("msg_1", "2026-12-01T09:01:01.000Z", r#"{"type":"text","text":"running both"}"#),
+        part("msg_1", "2026-12-01T09:01:02.000Z", call("toolu_a", "ls")),
+        result("toolu_a", "2026-12-01T09:01:03.000Z", "\"listing\""),
+        part("msg_1", "2026-12-01T09:01:04.000Z", call("toolu_b", "shot")),
+        result("toolu_b", "2026-12-01T09:01:05.000Z", r#"[{"type":"image","source":{}}]"#),
+        part("msg_2", "2026-12-01T09:02:00.000Z", r#"{"type":"text","text":"all done"}"#),
+        part("msg_2", "2026-12-01T09:02:01.000Z", call("toolu_c", "pwd")),
+        result("toolu_c", "2026-12-01T09:02:02.000Z", "\"nowhere\""),
+    ]
+}
+
+test "--expand adds the rest of a reply, with its calls and their results" {
+    provide { TestHost } {
+        let lines = tool_reply()
+        put("$PROJ/$S1.jsonl", lines)?
+        assert ran(["-h", "--expand", "both"])?.out == "running both\nBash\ncommand: ls\nlisting\nBash\ncommand: shot\n"
+        // The original records include those with no text to print, for a tool that can show them.
+        assert ran(["--json", "--expand", "both"])?.out == std.text.join([lines[i].clone() for i in 1..7], "")
+        assert ran(["--expand", "all done", "--until", "2026-12-01T09:02:00Z"])?.out == "$S1  ~/src/app  2026-12-01 09:02  assistant\nall done\n$S1  ~/src/app  2026-12-01 09:02  tool-use  (context)\nBash\ncommand: pwd\n$S1  ~/src/app  2026-12-01 09:02  tool-result  (context)\nnowhere\n"
+    }
+}
+
+test "--expand on a tool result adds only its call" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", tool_reply())?
+        assert ran(["-h", "--expand", "-t", "tool-result", "listing"])?.out == "Bash\ncommand: ls\nlisting\n"
+    }
+}
+
+test "--expand skips a half-written result and keeps every block of a match" {
+    provide { TestHost } {
+        let both = part("msg_1", "2026-12-01T09:00:00.000Z", "{\"type\":\"text\",\"text\":\"alpha\"},${call("toolu_a", "echo alpha")}")
+        let whole = result("toolu_a", "2026-12-01T09:00:01.000Z", "\"listing\"")
+        put("$PROJ/$S1.jsonl", [both.clone(), whole[..whole.len() - 20].clone()])?
+        assert ran(["--json", "--expand", "alpha"])?.out == both
+        assert ran(["-h", "--expand", "alpha"])?.out == "alpha\nBash\ncommand: echo alpha\n"
+        assert ran(["-oh", "--expand", "alpha"])?.out == "alpha\n"
+    }
+}
+
+test "--expand leaves counts and limits to the matches, and repeats nothing" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", tool_reply())?
+        assert ran(["-hc", "--expand", "both|done"])?.out == "2\n"
+        assert ran(["-h", "-m1", "--expand", "both|done"])?.out == "running both\nBash\ncommand: ls\nlisting\nBash\ncommand: shot\n"
+        assert ran(["-h", "--expand", "-B1", "-t", "all", "listing"])?.out == "Bash\ncommand: ls\nlisting\n"
+        assert ran(["-h", "--expand", "-A1", "both"])?.out == "running both\nBash\ncommand: ls\nlisting\nBash\ncommand: shot\nall done\n"
+        assert ran(["-o", "-h", "--expand", "both"])?.out == "both\n"
+        // A gap is marked where messages were left out, not where --expand filled it.
+        assert ran(["-h", "--expand", "-B1", "-t", "tool-result", "listing|nowhere"])?.out == "Bash\ncommand: ls\nlisting\nBash\ncommand: pwd\nnowhere\n"
+        put("$PROJ/$S1.jsonl", [
+            part("msg_1", "2026-12-01T09:00:00.000Z", r#"{"type":"text","text":"alpha"}"#),
+            part("msg_1", "2026-12-01T09:00:01.000Z", r#"{"type":"text","text":"beta"}"#),
+            part("msg_1", "2026-12-01T09:00:02.000Z", r#"{"type":"text","text":"gamma"}"#),
+            human("2026-12-01T09:01:00.000Z", "between"),
+            human("2026-12-01T09:02:00.000Z", "left out"),
+            human("2026-12-01T09:03:00.000Z", "near"),
+            human("2026-12-01T09:04:00.000Z", "last"),
+        ])?
+        assert ran(["-h", "--expand", "-B1", "^alpha|between|last"])?.out == "alpha\nbeta\ngamma\nbetween\n--\nnear\nlast\n"
+    }
+}
+
+test "prints records when ccrender reads the output, unless told what to print" {
+    provide { Machine, std.sys.Clock.Test, StdoutReader.Ccrender } {
+        put_sessions()?
+        assert ran(["-n", "needle A"])?.out == said("2026-12-01T09:01:00.000Z", "needle A")
+        assert ran(["-c", "needle A"])?.out == "$S1:1\n"
+        assert ran(["-l", "needle F"])?.out == "/home/jo/.claude/projects/-opt-tool/$S3.jsonl\n"
+        assert ran(["-oh", "needle A"])?.out == "needle A\n"
+        assert ran(["--help"])?.out.starts_with("Usage: ccgrep")
+    }
+}
+
+test "notices a ccrender that was still starting" {
+    provide { Machine, std.sys.Clock.Test, StdoutReader.Starting } {
+        put_sessions()?
+        assert ran(["needle A"])?.out == said("2026-12-01T09:01:00.000Z", "needle A")
+    }
+}
+
 test "--since and --until bound each message in local time" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, East, std.tasks.Tasks.Deterministic } {
+    provide { Machine, East, StdoutReader.Pager } {
         put_sessions()?
         assert ran(["-h", "--since", "2026-12-01T11:05", "--session", S1, "needle"])?.out == "needle B\nneedle C, needle D\n"
         assert ran(["-h", "--until", "2026-12-01 11:05", "--session", S1, "needle"])?.out == "needle A\nneedle B\n"

@@ -21,12 +21,13 @@ pub struct Options {
     before: u64 = 0,
     after: u64 = 0,
     max: Option<u64> = .None,
+    expand: bool = false,
 }
 
 @derive(Copy, Eq)
 priv enum Opt {
     Pattern, IgnoreCase, Fixed, Word, Types, TypesNot, Subagents, IncludeCurrent, Dir, Glob,
-    Session, Id, Since, Until, After, Before, Around, Max, OnlyMatching, Json, Paths, Count, Quiet,
+    Session, Id, Since, Until, After, Before, Around, Max, Expand, OnlyMatching, Json, Paths, Count, Quiet,
     LineNumber, NoHeaders, Help,
     /// Accepted so habits from grep work; ccgrep already behaves this way.
     Habit,
@@ -35,7 +36,7 @@ priv enum Opt {
 /// How an option is spelled, and whether a value follows it.
 priv struct Flag { opt: Opt, short: str = "", long: str, takes_value: bool = false }
 
-priv const FLAGS: [Flag; 30] = [
+priv const FLAGS: [Flag; 31] = [
     Flag { opt: .Pattern, short: "e", long: "regexp", takes_value: true },
     Flag { opt: .IgnoreCase, short: "i", long: "ignore-case" },
     Flag { opt: .Fixed, short: "F", long: "fixed-strings" },
@@ -54,6 +55,7 @@ priv const FLAGS: [Flag; 30] = [
     Flag { opt: .Before, short: "B", long: "before-context", takes_value: true },
     Flag { opt: .Around, short: "C", long: "context", takes_value: true },
     Flag { opt: .Max, short: "m", long: "max-count", takes_value: true },
+    Flag { opt: .Expand, long: "expand" },
     Flag { opt: .OnlyMatching, short: "o", long: "only-matching" },
     Flag { opt: .Json, long: "json" },
     Flag { opt: .Paths, short: "l", long: "files-with-matches" },
@@ -165,6 +167,7 @@ priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails {
             p.o.after = p.o.before
         }
         .Max => p.o.max = .Some(parse_count(value, shown)?),
+        .Expand => p.o.expand = true,
         .OnlyMatching => p.spans = true,
         .Json => p.json = true,
         .Paths => p.paths = true,
@@ -186,7 +189,8 @@ priv fn Parser.finish(move p: Parser, move positional: Vec<str>) -> Options fail
     p.o.patterns.append_move(move positional)
     let by_id = !p.o.ids.is_empty()
     if p.o.patterns.is_empty() {
-        if !by_id { fail Usage { message: "no pattern given; see ccgrep --help" } }
+        // A message or session ID says what to print by itself; anything wider needs a pattern.
+        if !by_id && p.o.sessions.is_empty() { fail Usage { message: "no pattern given; see ccgrep --help" } }
         if p.spans { fail Usage { message: "-o needs a pattern" } }
         p.o.patterns.push("")
     }

@@ -1,0 +1,21 @@
+namespace ccgrep
+
+/// Tells which program reads this one's output.
+pub service StdoutReader {
+    /// Its name if a pipe leads straight to it, or `""` when that can't be told.
+    fn name() -> str
+}
+
+priv extern service ReaderC {
+    /// Fills `name` and returns its length, or 0.
+    fn find(mut name: [u8]) -> u64 = "ccgrep_stdout_reader"
+}
+
+/// Asks the system. Only macOS can say so far.
+pub layer StdoutReader.System: StdoutReader needs { ReaderC } {
+    fn name() -> str {
+        let buffer = [0u8; 64]
+        let len = ReaderC.find(mut buffer)
+        std.text.from_utf8_slice(buffer[..len]) ?? ""
+    }
+}

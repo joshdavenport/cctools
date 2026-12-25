@@ -103,6 +103,36 @@ priv fn read_record(line: [u8], sel: Selection, mut text: std.bytes.Bytes) -> Op
     .Some(Message { kind: first, ts, id })
 }
 
+/// What ties a record to others: the reply it is one line of, and the tool calls it makes and answers.
+pub struct Links { reply: str = "", calls: Vec<str> = [], answers: Vec<str> = [] }
+
+/// A record's links; none if it has no message or isn't valid JSON.
+pub fn read_links(line: [u8]) -> Links {
+    try { links_of(std.json.Cursor.new(line))? } catch { std.json.Bad { .. } => Links {} }
+}
+
+priv fn links_of(doc: std.json.Cursor) -> Links fails { std.json.Bad } {
+    let out = Links {}
+    let kind = ""
+    let fields = doc
+    // Reads to the end of the record, so one still being written fails.
+    while fields.next_field()? is .Some(f) {
+        if std.json.key_eq(f.key_raw, "type") { kind = f.value.as_str()? }
+    }
+    if kind != "assistant" && kind != "user" { return out }
+    let message = doc.field("message")?
+    if kind == "assistant" { out.reply = message.str_or("id", "")? }
+    let blocks = message.field("content")?
+    if blocks.kind()? != .Array { return out }
+    while blocks.next_elem()? is .Some(block) {
+        if block.kind()? != .Object { continue }
+        let what = block.str_or("type", "")?
+        if what == "tool_use" { out.calls.push(block.str_or("id", "")?) }
+        if what == "tool_result" { out.answers.push(block.str_or("tool_use_id", "")?) }
+    }
+    out
+}
+
 priv fn is_human(origin: std.json.Cursor) -> bool fails { std.json.Bad } { origin.str_or("kind", "")? == "human" }
 
 /// How text the harness wrote opens, for records that don't carry an `origin`.

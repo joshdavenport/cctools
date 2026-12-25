@@ -1,7 +1,7 @@
 namespace ccgrep
 
 priv const HELP: str = r#"Usage: ccgrep [OPTIONS] PATTERN
-       ccgrep [OPTIONS] --id ID [PATTERN]
+       ccgrep [OPTIONS] --id ID | --session ID [PATTERN]
 
 Search Claude Code transcripts, from any directory. By default it searches what people and
 Claude wrote, in every project, and prints each matching message in full under a header:
@@ -28,7 +28,7 @@ Which sessions and messages:
   -d DIR           Sessions started in this directory (-d . for here)
   -g GLOB          Projects with a path component matching GLOB, e.g. -g 'shop*'
                      -d and -g can repeat and combine; any one of them may match
-  --session ID     One session, by ID or unique prefix
+  --session ID     One session, by ID or unique prefix; all of it if there's no PATTERN
   --id ID          One message, by ID or unique prefix; can repeat. Finds any type in any
                      session, subagents and the current one included
   --since TIME     Messages from TIME on: 2026-12-25, 2026-12-25T14:00, 30m, 12h, 2d, 1w
@@ -36,6 +36,8 @@ Which sessions and messages:
 
 Output:
   -A, -B, -C NUM   Show NUM messages after, before or around each match
+  --expand         Add what belongs with each match, of any type or time: the rest of the
+                     reply, its tool calls and their results, or the call behind a result
   -m NUM           Stop after NUM matching messages per session
   -o               Print only the matching text, as SESSION-ID:TYPE:MESSAGE-ID:TEXT
   -l               Print only the paths of matching transcripts
@@ -43,7 +45,8 @@ Output:
   -n               Add the message's line number in the JSONL file
   -h               Leave out headers and prefixes
   -q               Print nothing; use the exit code
-  --json           Print the original JSONL records
+  --json           Print the original JSONL records; automatic on macOS when piped
+                     straight into ccrender, the companion tool that formats them
 
 Exit status: 0 if anything matched, 1 if nothing did, 2 on an error.
 

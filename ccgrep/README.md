@@ -16,6 +16,14 @@ ccgrep --id 3f9a1c2e         # its text, whatever its type
 ccgrep --id 3f9a1c2e --json  # its original JSONL record
 ```
 
+`--expand` adds the rest of a matching reply, with its tool calls and their results, or
+the call behind a tool result. `--session` alone prints a whole conversation:
+
+```sh
+ccgrep --id 3f9a1c2e --expand
+ccgrep --session 3f9a1c2e -t default,tool-use
+```
+
 `ccgrep --help` describes the options. The main differences from grep:
 
 - The unit is a message, not a line. Matching, `-A`/`-B`/`-C`, `-m` and `-c` all count messages.

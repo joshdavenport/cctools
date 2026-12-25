@@ -1,6 +1,6 @@
 namespace ccgrep
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, StdoutReader } {
     try { run_search(args)? } catch {
         Usage { message } => {
             std.sys.Stdio.eprintln("ccgrep: $message")
@@ -15,7 +15,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
 
 priv struct Searched { source: Transcript, found: Found }
 
-priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Usage, std.sys.IoError } {
+priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, StdoutReader } fails { Usage, std.sys.IoError } {
     let o = parse_args(args)?
     if o.help {
         std.sys.Stdio.write_out(HELP)?
@@ -30,14 +30,6 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     if !sel.since.is_empty() && !sel.until.is_empty() && sel.since.cmp(sel.until) is .Greater {
         fail Usage { message: "--since is later than --until, so nothing can match" }
     }
-    let style = Style { color: std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(), context: o.before + o.after > 0, ..o.style }
-    let want: Want = match style.mode {
-        .Quiet | .Paths | .Counts => .Count,
-        .Json => .Raw,
-        .OnlyMatching => .Spans,
-        .Messages => if style.color { .Spans } else { .Text },
-    }
-    let reach = Reach { before: o.before, after: o.after, max: o.max, want }
     let root = absolute(projects_root())
     let listing = try { list_transcripts(root, o.subagents || o.sessions.any { s => s.contains("/") })? } catch {
         std.sys.IoError { .. } => fail Usage { message: "no transcripts at $root; set CLAUDE_CONFIG_DIR if they are elsewhere" }
@@ -51,7 +43,15 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     }
     // An agent searching its own history would otherwise find the request that made it search.
     let current = if o.include_current || !o.sessions.is_empty() { "" } else { std.sys.Env.var("CLAUDE_CODE_SESSION_ID") ?? "" }
-    let Results { found: results, unreadable: unread } = search_all([t.clone() for t in transcripts if t.session != current], query, sel, reach)
+    let searched = [t.clone() for t in transcripts if t.session != current]
+    let style = resolve_style(o)
+    let answer = search_all(searched, query, sel, reach_for(o, style))
+    // The shell may only now have started ccrender. Asking again is cheaper than waiting for it.
+    if style.mode == .Messages && !answer.found.is_empty() {
+        style = resolve_style(o)
+        if style.mode == .Json { answer = search_all(searched, query, sel, reach_for(o, style)) }
+    }
+    let Results { found: results, unreadable: unread } = move answer
     unreadable.append_move(move unread)
     for path in unreadable { std.sys.Stdio.eprintln("ccgrep: can't read $path") }
     if results.is_empty() {
@@ -75,6 +75,23 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
     // As grep does: an unread file is an error even when others matched, unless `-q` got its answer.
     if unreadable.is_empty() || style.mode == .Quiet { 0 } else { 2 }
+}
+
+/// The style asked for, fitted to what the output goes to.
+priv fn resolve_style(o: Options) -> Style needs { std.sys.Env, std.sys.Stdio, StdoutReader } {
+    // ccrender needs whole records.
+    let mode: Mode = if o.style.mode == .Messages && StdoutReader.name() == "ccrender" { .Json } else { o.style.mode }
+    Style { mode, color: std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(), context: o.before + o.after > 0, ..o.style }
+}
+
+priv fn reach_for(o: Options, style: Style) -> Reach {
+    let want: Want = match style.mode {
+        .Quiet | .Paths | .Counts => .Count,
+        .Json => .Raw,
+        .OnlyMatching => .Spans,
+        .Messages => if style.color { .Spans } else { .Text },
+    }
+    Reach { before: o.before, after: o.after, max: o.max, expand: o.expand && style.mode != .OnlyMatching, want }
 }
 
 priv fn shorten(dir: str, home: str) -> str {
@@ -149,5 +166,5 @@ priv fn search_file(path: str, query: Query, sel: Selection, reach: Reach) -> Ou
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { std.sys.Host, std.tasks.PoolTasks } { run(std.os.args()) }
+    provide { std.sys.Host, std.tasks.PoolTasks, StdoutReader.System } { run(std.os.args()) }
 }
