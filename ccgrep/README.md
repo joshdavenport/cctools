@@ -24,7 +24,26 @@ ccgrep --id 3f9a1c2e --expand
 ccgrep --session 3f9a1c2e -t default,tool-use
 ```
 
-`ccgrep --help` describes the options. The main differences from grep:
+## Reading the results
+
+Pipe into [ccrender](../ccrender/README.md) for formatted text, highlighted code, and tool results
+under their calls:
+
+```sh
+ccgrep --id 3f9a1c2e --expand | ccrender                               # one message, with its tools
+ccgrep --session 3f9a1c2e | ccrender                                   # a conversation
+ccgrep --session 3f9a1c2e -t default,tool-use,tool-result | ccrender   # with tool calls and results
+ccgrep --session 3f9a1c2e -t tool-use | ccrender                       # only the tool calls
+ccgrep --session 3f9a1c2e -t system -m1 | ccrender                     # the system prompt
+ccgrep -d . -lw 'test|lint' | xargs ccrender                           # every session here that mentions either
+```
+
+ccgrep prints JSONL when ccrender is reading its output. It can only tell on macOS, so add `--json`
+elsewhere, except with `-l`.
+
+## Differences from grep
+
+`ccgrep --help` describes the options. The main differences:
 
 - The unit is a message, not a line. Matching, `-A`/`-B`/`-C`, `-m` and `-c` all count messages.
 - Only text that people and Claude wrote is searched, unless `-t` says otherwise.
