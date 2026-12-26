@@ -1,6 +1,9 @@
 name: CI
 
-on: pull_request
+on:
+  pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -11,8 +14,9 @@ concurrency:
 
 jobs:
   verify:
-    # macOS, because ccgrep's C code only does anything there.
-    runs-on: macos-15
+    # GitHub is often short of macOS machines, so pull requests don't wait for one. ccgrep's C code only
+    # does anything on macOS, so that's checked once merged.
+    runs-on: ${{ github.event_name == 'push' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       # Keep in step with the version in README.md. Blood's installer reads this too.
