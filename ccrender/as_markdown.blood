@@ -1,0 +1,172 @@
+namespace ccrender
+
+/// Writes a conversation as a Markdown document. It adds no headings, as messages have their own.
+/// Whatever isn't Markdown already, such as a path or what a tool said, goes in code, so that
+/// nothing in it is taken for formatting.
+pub fn write_as_markdown(mut out: str, c: Conversation, layout: Layout) needs { std.sys.Clock } {
+    for session in c.sessions {
+        for i in 0..session.messages.len() {
+            if !out.is_empty() { out.push("\n---\n\n") }
+            let title = session.title_line()
+            if i == 0 && !title.is_empty() { out.push("${code_span(title)}\n\n") }
+            write_message(mut out, session.messages[i], layout)
+        }
+    }
+}
+
+priv fn write_message(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
+    let details = m.details_line(layout.fields)
+    let beside = if details.is_empty() { "" } else { " ${code_span(details)}" }
+    out.push("**${m.author.name()}**$beside\n")
+    for b in m.blocks {
+        let short = layout.show.is_short(b.kind)
+        match b.kind {
+            .User | .Assistant | .System | .Meta => write_paragraph(mut out, if short { short_line(b.text, layout) } else { with_code_closed(b.text) }),
+            .Thinking => write_paragraph(mut out, if short { "*Thinking* ${short_line(b.text, layout)}" } else { quoted("*Thinking*\n\n${b.text}") }),
+            .ToolUse | .ToolResult => write_call(mut out, b.tool, layout),
+        }
+    }
+}
+
+/// Adds a tool call with the result it has, or a result alone.
+priv fn write_call(mut out: str, tool: Tool, layout: Layout) {
+    let short = layout.show.is_short(.ToolUse)
+    let about = if short { tool.about() } else { tool.subject.clone() }
+    let heading: Vec<str> = []
+    // A command stands where a name would.
+    if !tool.name.is_empty() && tool.plain_command().is_none() { heading.push("**${escaped(tool.title())}**") }
+    if !about.is_empty() { heading.push(if short { short_line(about, layout) } else { code_span(about) }) }
+    if !heading.is_empty() { write_paragraph(mut out, std.text.join(heading, " ")) }
+    if short {
+        write_back_as_markdown(mut out, tool.steps, layout)
+        return
+    }
+    for i in 0..tool.steps.len() {
+        if tool.steps[i].given is .Some(part) { write_excerpt_as_markdown(mut out, part, layout.limit) }
+        write_back_as_markdown(mut out, tool.steps.view_of()[i..i + 1], layout)
+    }
+}
+
+/// Adds what a tool gave back for `steps`, if there's a result.
+priv fn write_back_as_markdown(mut out: str, steps: [Step], layout: Layout) {
+    let .Some(parts) = results_of(steps) else { return }
+    if parts.is_empty() {
+        write_paragraph(mut out, "*$NO_OUTPUT*")
+    } else if layout.show.is_short(.ToolResult) {
+        write_paragraph(mut out, short_line(std.text.join([part.words() for part in parts], " "), layout))
+    } else {
+        for part in parts { write_excerpt_as_markdown(mut out, part, layout.limit) }
+    }
+}
+
+/// Adds the start of a part, up to `limit` lines, with a count of the others if there are any.
+priv fn write_excerpt_as_markdown(mut out: str, part: Part, limit: Option<u64>) {
+    let (language, text) = match part {
+        .Text(_) | .Image(_) => ("", part.words()),
+        .Markdown(text) => ("markdown", text.clone()),
+        .Command(command) => ("console", "$PROMPT$command"),
+        .Code { language, text, first_line } => {
+            if first_line is .Some(n) && n > 1 { write_paragraph(mut out, "*From line $n*") }
+            (language.clone(), text.clone())
+        }
+        .Note { wording, names } => {
+            write_paragraph(mut out, "*$wording*")
+            if names.is_empty() { return }
+            ("", names.clone())
+        }
+    }
+    let lines = text.lines()
+    let kept = std.num.min(limit ?? lines.len(), lines.len())
+    if kept > 0 { write_paragraph(mut out, fenced(std.text.join(lines.slice(0, kept), "\n"), language)) }
+    if kept < lines.len() { write_paragraph(mut out, "*${more(lines.len() - kept).text}*") }
+}
+
+/// `text` in a fence longer than any inside it.
+priv fn fenced(text: str, language: str) -> str {
+    let fence = "`".repeat(std.num.max(3, longest_ticks(text) + 1))
+    "$fence${if can_follow_fence(language) { language } else { "" }}\n$text\n$fence"
+}
+
+/// Whether `text` can follow a fence as its language. A file's extension can be anything.
+priv fn can_follow_fence(text: str) -> bool {
+    for c in text.chars() {
+        if c <= ' ' || c == '`' { return false }
+    }
+    true
+}
+
+/// [[one_line]], as code: a cut through Markdown could leave part of it open.
+priv fn short_line(text: str, layout: Layout) -> str { code_span(one_line(text, layout.width)) }
+
+priv fn quoted(text: str) -> str { std.text.join([if line.is_empty() { ">" } else { "> $line" } for line in text.lines()], "\n") }
+
+/// A tool's name, with nothing in it taken for formatting.
+priv fn escaped(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c < 0x80 && c > ' ' && !(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && c != '_' && c != '-' { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+
+/// Adds something with a blank line before it.
+priv fn write_paragraph(mut out: str, text: str) { out.push("\n$text\n") }
+
+/// `text`, which is Markdown, with an end for the code it leaves open, if it does. Otherwise that
+/// would take in the rest of the document.
+priv fn with_code_closed(text: str) -> str {
+    let last = md.Span { start: 0, end: 0 }
+    let depth = 0
+    let is_open = false
+    md.parse_events(text, .Gfm) { batch, mut _inlines =>
+        for i in 0..batch.events.len {
+            is_open = false
+            match batch.events[i] {
+                .Quote { count } => depth += count,
+                .EndQuote { count } => depth -= count,
+                .Item { position: .First { .. }, .. } => depth += 1,
+                .EndList { count, .. } => depth -= count,
+                // Code in a list or a quote ends when that does.
+                .Code { .. } => if depth == 0 { is_open = true; last = batch.sources[i] },
+                _ => (),
+            }
+        }
+    }
+    if !is_open { return text.clone() }
+    let lines = text[last.start..last.end].trim_end().lines()
+    let fence = fence_of(lines[0])
+    if fence.is_empty() { return text.clone() }
+    let end = fence_of(lines[lines.len() - 1])
+    if lines.len() > 1 && end.starts_with(fence) && lines[lines.len() - 1].trim() == end { return text.clone() }
+    "$text\n$fence"
+}
+
+/// The fence that a line starts with, or `""`. One indented by more than 3 columns is code itself.
+priv fn fence_of(line: str) -> str {
+    let indented = expand_tabs(line)
+    let start = indented.trim_start()
+    if indented.len() - start.len() > 3 { return "" }
+    let end = 0
+    while end < start.len() && (start.byte(end) == '`' || start.byte(end) == '~') && start.byte(end) == start.byte(0) { end += 1 }
+    if end < 3 { "" } else { start[..end].clone() }
+}
+
+/// `text`, which is one line, as inline code.
+priv fn code_span(text: str) -> str {
+    let ticks = "`".repeat(longest_ticks(text) + 1)
+    // Spaces at both ends aren't part of the code, and keep its own backticks apart from ours.
+    let gap = if text.starts_with("`") || text.ends_with("`") { " " } else { "" }
+    "$ticks$gap$text$gap$ticks"
+}
+
+/// The most backticks in a row.
+priv fn longest_ticks(text: str) -> u64 {
+    let most = 0u64
+    let run = 0u64
+    for i in 0..text.len() {
+        run = if text.byte(i) == '`' { run + 1 } else { 0 }
+        most = std.num.max(most, run)
+    }
+    most
+}

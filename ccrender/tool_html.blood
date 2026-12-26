@@ -1,0 +1,98 @@
+namespace ccrender
+
+/// Adds a tool call with the result it has.
+pub fn write_call_html(mut out: str, tool: Tool, layout: Layout) {
+    let class = if tool.failed { "name failed" } else { "name" }
+    // A command stands where a name would.
+    let named = tool.plain_command().is_none()
+    out.push("<div data-type=\"${transcript.Kind.ToolUse.name()}\" data-tool=\"${escape(tool.name)}\">\n")
+    if layout.show.is_short(.ToolUse) {
+        write_short(mut out, if named { "<b class=\"$class\">${escape(tool.title())}</b> " } else { "" }, tool.about(), layout)
+        write_back_html(mut out, tool.steps, layout)
+    } else {
+        if named {
+            let beside = if tool.subject.is_empty() { "" } else { " <code>${escape(tool.subject)}</code>" }
+            out.push("<p class=\"$class\">${escape(tool.title())}$beside</p>\n")
+        }
+        for i in 0..tool.steps.len() {
+            if tool.steps[i].given is .Some(part) { write_part_html(mut out, part, layout) }
+            write_back_html(mut out, tool.steps.view_of()[i..i + 1], layout)
+        }
+    }
+    out.push("</div>\n")
+}
+
+/// Adds what a tool gave back for `steps`, if there's a result.
+pub fn write_back_html(mut out: str, steps: [Step], layout: Layout) {
+    let .Some(parts) = results_of(steps) else { return }
+    start_block(mut out, .ToolResult)
+    if parts.is_empty() {
+        write_label(mut out, NO_OUTPUT)
+    } else if layout.show.is_short(.ToolResult) {
+        write_short(mut out, "", std.text.join([part.words() for part in parts], " "), layout)
+    } else {
+        for part in parts { write_part_html(mut out, part, layout) }
+    }
+    out.push("</div>\n")
+}
+
+/// Adds the whole of a part.
+priv fn write_part_html(mut out: str, part: Part, layout: Layout) {
+    match part {
+        .Text(_) | .Command(_) => {
+            let text = part.words()
+            write_collapsible(mut out, text, plain_html(text), layout)
+        }
+        .Markdown(text) => {
+            // Set apart from what Claude says to the person.
+            let html = "<div class=\"prose\">\n"
+            write_markdown_html(mut html, text)
+            html.push("</div>\n")
+            write_collapsible(mut out, text, html, layout)
+        }
+        .Note { wording, names } => {
+            write_label(mut out, wording)
+            if !names.is_empty() { write_collapsible(mut out, names, plain_html(names), layout) }
+        }
+        .Image(image) => write_image(mut out, image),
+        .Code { language, text, first_line } => write_collapsible(mut out, text, numbered_html(text, language, first_line), layout),
+    }
+}
+
+/// More than lines of code have on average, unless something wrote them without line breaks.
+priv const LONG_LINE: u64 = 250
+
+/// Adds `html`, which shows `text`. If that has more lines than the limit, the reader has to open it.
+/// Without a limit it starts open, and what would have been too long can still be closed.
+priv fn write_collapsible(mut out: str, text: str, html: str, layout: Layout) {
+    let lines = text.lines()
+    let limit = layout.limit ?? DEFAULT_LIMIT
+    let length = count_of(lines.len(), "line")
+    if lines.len() <= limit {
+        // A few lines can still fill the screen, as minified JSON does.
+        if text.len() / LONG_LINE <= limit {
+            out.push(html)
+            return
+        }
+        length.push(", ${size_of(text.len())}")
+    }
+    let first = ""
+    for line in lines {
+        first = one_line(line, layout.width)
+        if !first.is_empty() { break }
+    }
+    out.push("<details${if layout.limit.is_none() { " open" } else { "" }}>\n<summary>$length <code>${escape(first)}</code></summary>\n")
+    out.push(html)
+    out.push("</details>\n")
+}
+
+/// Text as it was written. HTML drops a line break straight after `<pre>`, so there's always one to drop.
+priv fn plain_html(text: str) -> str { "<pre>\n${escape(text)}</pre>\n" }
+
+/// Highlighted code. Any line numbers are a column of their own, so that copying the code leaves them behind.
+priv fn numbered_html(text: str, language: str, first_line: Option<u64>) -> str {
+    let code = "<pre><code>${code_html(text, language)}</code></pre>"
+    let .Some(first) = first_line else { return "$code\n" }
+    let numbers = std.text.join([std.text.show(n) for n in first..first + text.lines().len()], "\n")
+    "<div class=\"numbered\"><pre aria-hidden=\"true\">\n$numbers</pre>$code</div>\n"
+}

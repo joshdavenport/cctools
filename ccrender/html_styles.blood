@@ -1,0 +1,169 @@
+namespace ccrender
+
+/// The page's own styles. The variables and labels in the comment are for anyone to use, so changing
+/// one breaks their stylesheets. The classes are only for us.
+pub const STYLES: str = r#"/*
+To restyle this page, give ccrender a stylesheet with --css FILE. Its styles come after these. The
+page can't load anything, so any fonts and images they use have to be data: URLs.
+
+These variables can be set on :root, for light and dark mode at once. To set one for dark mode
+alone, put that in @media (prefers-color-scheme: dark).
+
+  --cc-font        font of the text
+  --cc-font-code   font of code, and of what tools were given and gave back
+  --cc-size        size of the text, which other sizes follow
+  --cc-space       space between paragraphs, which other spaces follow
+  --cc-width       the widest that the conversation gets
+
+  --cc-background  the page
+  --cc-surface     behind code and tools
+  --cc-border      lines, such as those of tables
+  --cc-text        color of the text
+  --cc-dim         thinking, and details such as times
+  --cc-link        links
+  --cc-user        the names You and Prompt
+  --cc-claude      the name Claude
+  --cc-failed      tool calls that failed
+
+In highlighted code:
+
+  --cc-keyword     keywords
+  --cc-string      strings
+  --cc-number      numbers and constants
+  --cc-type        types
+  --cc-function    functions
+  --cc-comment     comments
+  --cc-added       added lines of a diff
+  --cc-removed     removed lines of a diff
+
+Every block has a data-type: user, assistant, thinking, tool-use, tool-result, system or meta. A
+tool-result is inside the tool-use it answers, if that's on the page. To hide thinking, for example:
+
+  [data-type="thinking"] { display: none }
+
+A tool-use also has a data-tool, with the name of its tool:
+
+  [data-tool="Bash"] { font-size: 0.9em }
+*/
+:root {
+  color-scheme: light dark;
+  --cc-font: system-ui, sans-serif;
+  --cc-font-code: ui-monospace, Menlo, Consolas, monospace;
+  --cc-size: 1rem;
+  --cc-space: 0.75rem;
+  --cc-width: 48rem;
+  --cc-background: #ffffff;
+  --cc-surface: #f5f6f8;
+  --cc-border: #d5d9df;
+  --cc-text: #1f2328;
+  --cc-dim: #59636e;
+  --cc-link: #0860ca;
+  --cc-user: #0b6b78;
+  --cc-claude: #8a3fc0;
+  --cc-failed: #c21c2c;
+  --cc-keyword: #8a3fc0;
+  --cc-string: #116329;
+  --cc-number: #8a4600;
+  --cc-type: #0b6b78;
+  --cc-function: #0a55b5;
+  --cc-comment: #59636e;
+  --cc-added: #116329;
+  --cc-removed: #b3202c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cc-background: #14171c;
+    --cc-surface: #1e2229;
+    --cc-border: #3a414c;
+    --cc-text: #e3e7ec;
+    --cc-dim: #9aa4b0;
+    --cc-link: #6cb0ff;
+    --cc-user: #5fd0dc;
+    --cc-claude: #d3a4f5;
+    --cc-failed: #ff8a85;
+    --cc-keyword: #d3a4f5;
+    --cc-string: #85d996;
+    --cc-number: #f0b775;
+    --cc-type: #5fd0dc;
+    --cc-function: #82baff;
+    --cc-comment: #9aa4b0;
+    --cc-added: #85d996;
+    --cc-removed: #ff9d98;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  padding: calc(2 * var(--cc-space)) max(1rem, env(safe-area-inset-right)) calc(4 * var(--cc-space)) max(1rem, env(safe-area-inset-left));
+  background: var(--cc-background);
+  color: var(--cc-text);
+  font: var(--cc-size)/1.6 var(--cc-font);
+  overflow-wrap: anywhere;
+}
+main { max-width: var(--cc-width); margin: 0 auto; }
+section + section { margin-top: calc(6 * var(--cc-space)); }
+article { margin-top: calc(3 * var(--cc-space)); }
+h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr, .table { margin: var(--cc-space) 0; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.3; }
+h3, h4, h5, h6 { margin-top: calc(2 * var(--cc-space)); }
+h1 { margin-top: 0; padding-bottom: var(--cc-space); border-bottom: 1px solid var(--cc-border); font-size: 1.1em; }
+h2 { display: inline; margin: 0 calc(0.5 * var(--cc-space)) 0 0; font-size: 1em; }
+h3 { font-size: 1.3em; }
+h4 { font-size: 1.15em; }
+h5, h6 { font-size: 1em; }
+header span, .label { color: var(--cc-dim); font-size: 0.85em; }
+.you h2 { color: var(--cc-user); }
+.claude h2 { color: var(--cc-claude); }
+.failed h2, .name.failed { color: var(--cc-failed); }
+[data-type="thinking"] { color: var(--cc-dim); }
+/* Keeps the spaces that text was indented or lined up with. */
+p, h3, h4, h5, h6, th, td { white-space: pre-wrap; }
+.tight > li > p { margin: 0; }
+.tight > li > ul, .tight > li > ol { margin: 0; }
+ul, ol { padding-left: 1.75em; }
+li:has(> p > input:first-child) { list-style: none; }
+input { margin: 0 0.25em 0 -1.4em; vertical-align: -0.1em; }
+blockquote { padding-left: var(--cc-space); border-left: 3px solid var(--cc-border); color: var(--cc-dim); }
+hr { border: 0; border-top: 1px solid var(--cc-border); }
+a { color: var(--cc-link); }
+img { display: block; max-width: 100%; height: auto; border-radius: 0.5em; }
+code, pre { font-family: var(--cc-font-code); font-size: 0.875em; }
+code { padding: 0.15em 0.35em; border-radius: 0.3em; background: var(--cc-surface); }
+pre { padding: var(--cc-space) calc(1.25 * var(--cc-space)); border-radius: 0.5em; background: var(--cc-surface); line-height: 1.5; tab-size: 4; overflow-x: auto; }
+pre code { padding: 0; background: none; font-size: 1em; overflow-wrap: normal; }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; }
+th, td { min-width: 5em; padding: calc(0.5 * var(--cc-space)) var(--cc-space); border: 1px solid var(--cc-border); text-align: left; vertical-align: top; overflow-wrap: break-word; }
+th { background: var(--cc-surface); }
+.center { text-align: center; }
+.right { text-align: right; }
+.label { margin-bottom: calc(-0.5 * var(--cc-space)); }
+.name { font-weight: 600; }
+.short { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[data-type="tool-use"] pre, [data-type="tool-result"] pre { white-space: pre-wrap; }
+[data-type="tool-use"] { margin: calc(2 * var(--cc-space)) 0; }
+.prose { margin: var(--cc-space) 0; padding-left: var(--cc-space); border-left: 3px solid var(--cc-border); }
+/* Lines have to stay level with their numbers, so long ones scroll. */
+.numbered { display: flex; margin: var(--cc-space) 0; border-radius: 0.5em; background: var(--cc-surface); }
+.numbered pre { margin: 0; white-space: pre; }
+.numbered pre:first-child { flex: none; padding-right: 0; color: var(--cc-dim); text-align: right; user-select: none; }
+.numbered pre:last-child { flex: 1; min-width: 0; }
+/* Questions and answers are prose. */
+[data-tool="AskUserQuestion"] pre { font: inherit; }
+.failed > [data-type="tool-result"] pre, [data-type="tool-use"]:has(> p > .failed, > .failed) > [data-type="tool-result"] pre { border-left: 3px solid var(--cc-failed); }
+details { margin: var(--cc-space) 0; }
+summary { overflow: hidden; color: var(--cc-dim); font-size: 0.85em; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+summary code { margin-left: 0.5em; font-size: 1em; }
+/* Once open, the content shows its own first line. */
+[open] > summary code { display: none; }
+[data-type="tool-use"] > [data-type="tool-result"] { margin-left: calc(1.25 * var(--cc-space)); }
+.keyword { color: var(--cc-keyword); }
+.string { color: var(--cc-string); }
+.number { color: var(--cc-number); }
+.type { color: var(--cc-type); }
+.function { color: var(--cc-function); }
+.comment { color: var(--cc-comment); }
+.added { color: var(--cc-added); }
+.removed { color: var(--cc-removed); }
+"#

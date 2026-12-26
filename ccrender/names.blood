@@ -1,0 +1,70 @@
+namespace ccrender
+
+// What titles, name lines and tool names say, for each format to lay out.
+
+/// The parts of a session's title. The first is its directory, if that's known.
+pub fn Session.title(s: Session) -> Vec<str> needs { std.sys.Clock } {
+    let parts: Vec<str> = []
+    if !s.directory.is_empty() { parts.push(s.directory.clone()) }
+    // A space pads days below 10.
+    if !s.ts.is_empty() { parts.push(transcript.local_time(s.ts, "%e %b %Y").trim_start()) }
+    if !s.id.is_empty() { parts.push("session ${transcript.short_id(s.id)}") }
+    if !s.subagent.is_empty() { parts.push("subagent ${s.subagent[..s.subagent.floor_char_boundary(8)]}") }
+    parts
+}
+
+/// [[Session.title]] on one line. `""` if nothing is known.
+pub fn Session.title_line(s: Session) -> str needs { std.sys.Clock } { std.text.join(s.title(), " · ") }
+
+pub fn Author.name(a: Author) -> str {
+    match a {
+        .Person => "You",
+        .Claude => "Claude",
+        .Prompt => "Prompt",
+        .Meta => "Added by Claude Code",
+        .System => "System prompt",
+        .Tool => "Tool result",
+        .FailedTool => "Failed tool result",
+    }
+}
+
+/// The tool's name, and whether the call failed.
+pub fn Tool.title(t: Tool) -> str { if t.failed { "${t.name} failed" } else { t.name.clone() } }
+
+/// When a message was written, and its ID.
+pub fn Message.origin(m: Message, fields: Fields) -> Vec<str> needs { std.sys.Clock } {
+    let parts: Vec<str> = []
+    if fields.time && !m.ts.is_empty() { parts.push(transcript.local_time(m.ts, "%H:%M")) }
+    if fields.id && !m.id.is_empty() { parts.push(transcript.short_id(m.id)) }
+    parts
+}
+
+/// The model that wrote a message, and how much it read to do so.
+pub fn Message.model_details(m: Message, fields: Fields) -> Vec<str> {
+    let parts: Vec<str> = []
+    if fields.model && !m.model.is_empty() { parts.push(m.model.strip_prefix("claude-") ?? m.model.clone()) }
+    if fields.context && m.context > 0 { parts.push("${short_count(m.context)} tokens") }
+    parts
+}
+
+/// [[Message.origin]] and [[Message.model_details]] on one line. `""` if there are none.
+pub fn Message.details_line(m: Message, fields: Fields) -> str needs { std.sys.Clock } {
+    let parts = m.origin(fields)
+    parts.append_move(m.model_details(fields))
+    std.text.join(parts, " · ")
+}
+
+/// A number of things, such as `1 line` or `2 lines`.
+pub fn count_of(n: u64, thing: str) -> str { if n == 1 { "1 $thing" } else { "$n ${thing}s" } }
+
+/// A rounded size: `850B`, `212KB`, `1.2MB`.
+pub fn size_of(bytes: u64) -> str { "${std.text.ascii_upper_str(short_count(bytes))}B" }
+
+/// A rounded count: `850`, `212k`, `1.2M`.
+pub fn short_count(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    // From here up, rounding would give `1000k`.
+    if n < 999_500 { return "${(n + 500) / 1000}k" }
+    let tenths = (n + 50_000) / 100_000
+    "${tenths / 10}.${tenths % 10}M"
+}

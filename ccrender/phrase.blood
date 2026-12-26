@@ -1,0 +1,89 @@
+namespace ccrender
+
+/// The formatting inside a paragraph, heading or table cell.
+priv struct Phrase {
+    out: Styled = Styled {},
+    base: Style,
+    color: bool,
+    /// How many of each are open.
+    strong: i64 = 0,
+    em: i64 = 0,
+    del: i64 = 0,
+    /// The links and images still open, outermost first.
+    links: Vec<Link> = [],
+}
+
+/// An address, and where the text it belongs to starts.
+priv struct Link { address: str, start: u64 }
+
+/// `text`, formatted on top of the style `base`. Without color, code and struck-out text keep
+/// their Markdown marks, since nothing else would tell them apart.
+pub fn phrase(text: [u8], base: Style, color: bool, mut inlines: md.Inlines) -> Styled {
+    let p = Phrase { base, color }
+    inlines.parse(text) { part => p.add(part) }
+    p.out
+}
+
+/// [[phrase]], for a table's cell, where `\|` stands for a `|`.
+pub fn phrase_cell(text: [u8], base: Style, color: bool, mut inlines: md.Inlines) -> Styled {
+    let p = Phrase { base, color }
+    inlines.parse_cell(text) { part => p.add(part) }
+    p.out
+}
+
+priv fn Phrase.style(p: Phrase) -> Style {
+    Style {
+        bold: p.base.bold || p.strong > 0,
+        dim: p.base.dim || p.del > 0,
+        italic: p.base.italic || p.em > 0,
+        strike: p.del > 0,
+        underline: p.base.underline || !p.links.is_empty(),
+        ..p.base
+    }
+}
+
+priv fn Phrase.add(mut p: Phrase, part: md.Inline) {
+    match part {
+        .Text { text } | .Html { text } => p.out.push(spaced(text), p.style()),
+        .Code { text } => {
+            let tick = if p.color { "" } else { "`" }
+            p.out.push("$tick${spaced(text)}$tick", Style { hue: .Cyan, ..p.style() })
+        }
+        .Autolink { text, .. } => p.out.push(spaced(text), Style { underline: true, ..p.style() }),
+        .Open { tag } => {
+            if tag == .Del && !p.color { p.out.push("~~", p.style()) }
+            p.count(tag, 1)
+        }
+        .Close { tag } => {
+            p.count(tag, -1)
+            if tag == .Del && !p.color { p.out.push("~~", p.style()) }
+        }
+        .Break { .. } => p.out.push("\n", p.style()),
+        .Link { dest, .. } => p.links.push(Link { address: printable(dest), start: p.out.text.len() }),
+        .Image { dest, .. } => {
+            p.links.push(Link { address: printable(dest), start: p.out.text.len() })
+            p.out.push("[image: ", p.style())
+        }
+        .EndImage => {
+            p.out.push("]", p.style())
+            p.end_link()
+        }
+        .EndLink => p.end_link(),
+    }
+}
+
+/// Puts the address after the text, unless the text is the address.
+priv fn Phrase.end_link(mut p: Phrase) {
+    let Link { address, start } = p.links.pop() ?? Link { address: "", start: 0 }
+    let shown = p.out.text[start..].clone()
+    if address.is_empty() || address == shown || address == "mailto:$shown" { return }
+    p.out.push(" ($address)", Style { dim: true, ..p.base })
+}
+
+priv fn Phrase.count(mut p: Phrase, tag: md.Tag, step: i64) {
+    match tag {
+        .Strong => p.strong += step,
+        .Em => p.em += step,
+        .Del => p.del += step,
+    }
+}

@@ -1,0 +1,199 @@
+namespace ccrender
+
+/// Rows of text, indented by what they are in, such as lists and quotes, with blank lines between blocks.
+/// A quote has a bar beside each of its rows, the blank ones too.
+pub struct Page {
+    out: str = "",
+    priv width: u64,
+    priv color: bool,
+    /// What rows start with: their indentation, with the bars of the quotes they are in.
+    priv margin: str,
+    /// What the next row starts with: the margin, or the markers of the list items it opens.
+    priv lead: str,
+    /// Whether `lead` has a marker, which has to be printed even if its item is empty.
+    priv marked: bool = false,
+    priv levels: Vec<Level> = [],
+    /// Whether nothing has been added at this level yet.
+    priv fresh: bool = true,
+    /// The margin of the blank line that comes before the next row, if one does.
+    priv gap: Option<str> = .None,
+    priv output_bar: Style = DIM,
+    /// Whether words and code too long for a row are split, so that every row can be counted.
+    pub splits: bool = false,
+}
+
+/// Something nested, such as a list item, a quote or code.
+priv struct Level {
+    /// The margin to return to when it ends.
+    margin: str,
+    /// Whether its blocks have no blank lines between them.
+    tight: bool,
+}
+
+/// The indentation of everything a message says.
+priv const INDENT: u64 = 2
+
+/// The bar beside a quote.
+priv const BAR: str = "▎"
+
+/// The bar beside a tool's output.
+priv const OUTPUT_BAR: str = "│"
+
+pub fn Page.new(width: u64, color: bool) -> Page {
+    Page { width, color, margin: " ".repeat(INDENT), lead: " ".repeat(INDENT) }
+}
+
+priv fn Page.indent(p: Page) -> u64 { p.margin.str_width() }
+
+/// The columns left for text.
+pub fn Page.room(p: Page) -> u64 { if p.width > p.indent() { p.width - p.indent() } else { 1 } }
+
+/// The most indentation there can be: deep nesting stops at half the width, to leave room for text.
+priv fn Page.most(p: Page) -> u64 { INDENT + (if p.width > INDENT { (p.width - INDENT) / 2 } else { 0 }) }
+
+priv fn Page.is_tight(p: Page) -> bool { !p.levels.is_empty() && p.levels[p.levels.len() - 1].tight }
+
+/// Starts a block. The ones in a tight list have no blank lines between them.
+pub fn Page.block(mut p: Page) {
+    if !p.fresh && !p.is_tight() { p.gap = .Some(p.margin.clone()) }
+    p.fresh = false
+}
+
+/// Indents what follows, up to [[Page.leave]]. Its first row starts with `marker`, and the others
+/// are indented by as much.
+pub fn Page.enter(mut p: Page, marker: str, tight: bool) {
+    p.levels.push(Level { margin: p.margin.clone(), tight })
+    let width = marker.str_width()
+    let indent = std.num.max(p.indent(), std.num.min(p.indent() + width, p.most()))
+    // With no room for more indentation, the marker takes the end of what there is.
+    let outer = first_columns(p.margin, if indent > width { indent - width } else { 0 })
+    p.margin = "$outer${" ".repeat(indent - outer.str_width())}"
+    if !p.marked { p.lead = outer }
+    p.lead.push(marker)
+    if !marker.trim().is_empty() { p.marked = true }
+    p.fresh = true
+}
+
+/// Puts a bar beside what follows, up to [[Page.leave_quote]], if there is room for one.
+pub fn Page.enter_quote(mut p: Page) {
+    p.levels.push(Level { margin: p.margin.clone(), tight: false })
+    if p.indent() + 2 <= p.most() {
+        p.margin.push("$BAR ")
+        p.lead.push("$BAR ")
+    }
+    p.fresh = true
+}
+
+pub fn Page.leave_quote(mut p: Page) {
+    // An empty quote is a bar alone.
+    if p.fresh { p.row(Styled {}) }
+    p.leave()
+}
+
+/// Puts a bar beside what follows, up to [[Page.leave]]: a tool's output, red if the call failed.
+/// It's there however little room there is, as nothing else tells output apart.
+pub fn Page.enter_output(mut p: Page, failed: bool) {
+    p.levels.push(Level { margin: p.margin.clone(), tight: false })
+    p.output_bar = if failed { Style { hue: .Red } } else { DIM }
+    p.margin.push("$OUTPUT_BAR ")
+    p.lead.push("$OUTPUT_BAR ")
+    p.fresh = true
+}
+
+pub fn Page.leave(mut p: Page) {
+    p.margin = (p.levels.pop() ?? Level { margin: " ".repeat(INDENT), tight: false }).margin
+    if !p.marked { p.lead = p.margin.clone() }
+    p.fresh = false
+}
+
+/// The start of a margin, in which every character takes up one column.
+priv fn first_columns(margin: str, count: u64) -> str {
+    let out = ""
+    let left = count
+    for c in margin.chars() {
+        if left == 0 { break }
+        out.push_char(c)
+        left -= 1
+    }
+    out
+}
+
+/// Prints the marker of a list item that turned out to be empty. The item stays open, for
+/// [[Page.next_item]] or [[Page.leave]].
+pub fn Page.end_item(mut p: Page) { if p.marked { p.row(Styled {}) } }
+
+/// Leaves a list item for the next one, which the caller enters. Tells whether the list is tight.
+pub fn Page.next_item(mut p: Page) -> bool {
+    let tight = p.is_tight()
+    p.leave()
+    if !tight { p.gap = .Some(p.margin.clone()) }
+    tight
+}
+
+/// Adds `text` after `start` in one row, ending in `…` if it doesn't all fit.
+pub fn Page.one_row(mut p: Page, move start: Styled, text: str, style: Style) {
+    start.push(std.text.join(std.text.split_whitespace(text), " "), style)
+    let end = fitting(start.text, p.room())
+    let row = Styled {}
+    row.push_part(start, 0, end)
+    if end < start.text.len() { row.push("…", style) }
+    p.row(row)
+}
+
+/// Adds the blank line that's due before the next row, if one is.
+priv fn Page.fill_gap(mut p: Page) {
+    if p.gap is .Some(margin) && !p.out.is_empty() { p.push_margin(margin.trim_end()); p.out.push("\n") }
+    p.gap = .None
+}
+
+/// Starts something that may be too long. Gives where it starts, for [[Page.end_cut]].
+pub fn Page.start_cut(mut p: Page) -> u64 {
+    p.splits = true
+    p.fill_gap()
+    p.out.len()
+}
+
+/// Keeps up to `most` of the rows added since `start`, with a count of the others if there are any.
+pub fn Page.end_cut(mut p: Page, start: u64, most: Option<u64>) {
+    p.splits = false
+    let .Some(limit) = most else { return }
+    let at = start
+    for _ in 0..limit {
+        if at == p.out.len() { return }
+        at = std.bytes.find_byte(p.out, at, p.out.len(), '\n') + 1
+    }
+    let hidden = p.out[at..].lines().len()
+    if hidden == 0 { return }
+    p.out = p.out[..at].clone()
+    p.row(more(hidden))
+}
+
+/// The note in place of what a limit hides.
+pub fn more(hidden: u64) -> Styled { Styled.of("… ${count_of(hidden, "more line")}", DIM) }
+
+/// Adds one row as it is, however long.
+pub fn Page.row(mut p: Page, line: Styled) {
+    p.fill_gap()
+    if line.text.trim().is_empty() {
+        p.push_margin(p.lead.trim_end())
+    } else {
+        p.push_margin(p.lead)
+        p.out.push(line.painted(p.color))
+    }
+    p.out.push("\n")
+    p.lead = p.margin.clone()
+    p.marked = false
+}
+
+priv fn Page.push_margin(mut p: Page, margin: str) {
+    p.out.push(margin.replace(BAR, paint(BAR, DIM, p.color)).replace(OUTPUT_BAR, paint(OUTPUT_BAR, p.output_bar, p.color)))
+}
+
+/// Adds text, wrapped.
+pub fn Page.text(mut p: Page, text: Styled) {
+    for r in if p.splits { wrap_all(text.text, p.room()) } else { wrap(text.text, p.room()) } {
+        let row = Styled {}
+        row.push_part(text, r.start, r.end)
+        p.row(row)
+    }
+}

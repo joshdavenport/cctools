@@ -1,0 +1,97 @@
+namespace ccrender
+
+/// Writes a conversation as one HTML page, with everything it needs inside it. `css` has the styles to
+/// add to our own. No element has an ID, as sessions can share theirs and headings can repeat.
+pub fn write_as_html(mut out: str, c: Conversation, css: Option<str>, layout: Layout) needs { std.sys.Clock } {
+    if c.sessions.is_empty() { return }
+    out.push("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"$POLICY\">\n")
+    out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    out.push("<title>${escape(page_title(c))}</title>\n")
+    out.push("<style>\n$STYLES</style>\n")
+    // CSS reads `\/` as a plain slash, but HTML no longer sees the end of the element.
+    if css is .Some(styles) { out.push("<style>\n${styles.trim_end().replace("</", "<\\/")}\n</style>\n") }
+    out.push("</head>\n<body>\n<main>\n")
+    for session in c.sessions { write_section(mut out, session, layout) }
+    out.push("</main>\n</body>\n</html>\n")
+}
+
+/// Has the browser refuse scripts and anything from outside the page, whatever ends up in it.
+priv const POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
+
+/// What the browser calls the page.
+priv fn page_title(c: Conversation) -> str needs { std.sys.Clock } {
+    let title = c.sessions[0].title_line()
+    let others = c.sessions.len() - 1
+    "${if title.is_empty() { "Conversation" } else { title }}${if others > 0 { " and $others more" } else { "" }}"
+}
+
+priv fn write_section(mut out: str, session: Session, layout: Layout) needs { std.sys.Clock } {
+    let title = session.title_line()
+    out.push("<section>\n")
+    if !title.is_empty() { out.push("<h1>${escape(title)}</h1>\n") }
+    for m in session.messages { write_article(mut out, m, layout) }
+    out.push("</section>\n")
+}
+
+priv fn write_article(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
+    let details = m.details_line(layout.fields)
+    let beside = if details.is_empty() { "" } else { " <span>${escape(details)}</span>" }
+    out.push("<article class=\"${author_class(m.author)}\">\n<header><h2>${m.author.name()}</h2>$beside</header>\n")
+    for b in m.blocks { write_block(mut out, b, layout) }
+    out.push("</article>\n")
+}
+
+priv fn write_block(mut out: str, b: Block, layout: Layout) {
+    let short = layout.show.is_short(b.kind)
+    match b.kind {
+        .User | .Assistant | .System | .Meta => {
+            start_block(mut out, b.kind)
+            if short {
+                write_short(mut out, "", b.text, layout)
+            } else if b.image is .Some(image) {
+                write_image(mut out, image)
+            } else {
+                write_markdown_html(mut out, b.text)
+            }
+            out.push("</div>\n")
+        }
+        .Thinking => {
+            start_block(mut out, b.kind)
+            if short {
+                write_short(mut out, "<span class=\"label\">Thinking</span> ", b.text, layout)
+            } else {
+                write_label(mut out, "Thinking")
+                write_markdown_html(mut out, b.text)
+            }
+            out.push("</div>\n")
+        }
+        .ToolUse => write_call_html(mut out, b.tool, layout),
+        .ToolResult => write_back_html(mut out, b.tool.steps, layout),
+    }
+}
+
+/// Every block says what it is, for stylesheets.
+pub fn start_block(mut out: str, kind: transcript.Kind) { out.push("<div data-type=\"${kind.name()}\">\n") }
+
+/// Adds a small line about what follows, or in its place.
+pub fn write_label(mut out: str, text: str) { out.push("<p class=\"label\">${escape(text)}</p>\n") }
+
+pub fn write_image(mut out: str, image: EmbeddedImage) { out.push("<p><img src=\"${image.address}\" alt=\"${escape(image.placeholder)}\"></p>\n") }
+
+/// Adds one line of `text` after `start`, which is HTML.
+pub fn write_short(mut out: str, start: str, text: str, layout: Layout) { out.push("<p class=\"short\">$start${escape(one_line(text, layout.width))}</p>\n") }
+
+priv fn author_class(author: Author) -> str {
+    match author {
+        .Person | .Prompt => "you",
+        .Claude => "claude",
+        .Meta | .System | .Tool => "other",
+        .FailedTool => "failed",
+    }
+}
+
+/// `text` with nothing in it that HTML gives a meaning to, in an element or in a quoted attribute.
+pub fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}

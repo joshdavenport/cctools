@@ -1,0 +1,212 @@
+namespace ccrender
+
+/// Adds `text`, which is Markdown, as HTML. Line breaks stay where the writer put them, and any HTML
+/// in it is shown as text.
+pub fn write_markdown_html(mut out: str, text: str) {
+    let before = out.len()
+    let source = Source { text: text.clone() }
+    md.parse_events(text, .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len {
+            write_lines(mut out, source.take_definitions(batch.sources[i].start))
+            write_event(mut out, source, batch, i, mut inlines)
+            source.mark_drawn(batch, i)
+        }
+    }
+    write_lines(mut out, source.take_definitions(text.len()))
+    // Some Markdown shows nothing, such as a lone `#`.
+    if out.len() == before { write_lines(mut out, text.lines()) }
+}
+
+/// Adds text that has no formatting, as a paragraph.
+priv fn write_lines(mut out: str, lines: Vec<str>) {
+    if !lines.is_empty() { out.push("<p>${std.text.join([escape(line) for line in lines], "<br>")}</p>\n") }
+}
+
+/// The page has a heading for each session, and one for each message.
+priv const HEADINGS_ABOVE: u64 = 2
+
+priv fn write_event(mut out: str, source: Source, batch: md.Batch, i: u64, mut inlines: md.Inlines) {
+    match batch.events[i] {
+        .Para { text, .. } => {
+            // A checkbox goes on the line of the text it's for.
+            let checkbox = if i > 0 && batch.events[i - 1] is .Item { task, .. } { checkbox_of(task) } else { "" }
+            out.push("<p>$checkbox${phrase_html(source.indented(batch, text), mut inlines)}</p>\n")
+        }
+        .Heading { level, text } => {
+            if text.is_empty() { return }
+            let tag = "h${std.num.min(level + HEADINGS_ABOVE, 6)}"
+            out.push("<$tag>${phrase_html(text.slice(batch.text), mut inlines)}</$tag>\n")
+        }
+        .Rule => out.push("<hr>\n"),
+        .Raw { text } => write_lines(mut out, std.text.from_utf8_lossy(text.slice(batch.text)).trim_end().lines()),
+        .Code { info, text } => {
+            let about = std.text.from_utf8_lossy(info.slice(batch.text)).trim()
+            if !about.is_empty() { out.push("<p class=\"label\">${escape(about)}</p>\n") }
+            out.push("<pre><code>${code_html(std.text.from_utf8_lossy(text.slice(batch.text)), language(about))}</code></pre>\n")
+        }
+        .Table { text, layout } => write_table_html(mut out, text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, mut inlines),
+        .Quote { count } => out.push("<blockquote>\n".repeat(count)),
+        .EndQuote { count } => out.push("</blockquote>\n".repeat(count)),
+        .Item { kind, position, .. } => {
+            let number = if kind is .Ordered { .. } { source.number(batch.sources[i]) } else { "" }
+            if position is .First { fit } {
+                let class = if fit == .Tight { " class=\"tight\"" } else { "" }
+                // The room that the styles leave beside a list is enough for two digits.
+                let style = if number.len() > 2 { " style=\"padding-left: ${number.len() + 2}ch\"" } else { "" }
+                out.push("<${list_tag(kind)}$class$style>\n")
+            }
+            out.push(if number.is_empty() { "<li>\n" } else { "<li value=\"$number\">\n" })
+        }
+        .EndItem => out.push("</li>\n"),
+        .EndList { kind, count } => out.push("</li>\n</${list_tag(kind)}>\n".repeat(count)),
+    }
+}
+
+priv fn list_tag(kind: md.ListKind) -> str { match kind { .Bullet => "ul", .Ordered { .. } => "ol" } }
+
+priv fn checkbox_of(task: md.TaskState) -> str {
+    match task {
+        .None => "",
+        .Unchecked => "<input type=\"checkbox\" disabled> ",
+        .Checked => "<input type=\"checkbox\" disabled checked> ",
+    }
+}
+
+/// Adds a table that can scroll by itself. `text` is the whole of it, and its rows start at `body`.
+priv fn write_table_html(mut out: str, text: [u8], columns: [md.TableColumn], body: u64, mut inlines: md.Inlines) {
+    let rows = table_rows(text, body)
+    let width = columns.len
+    // Cells past the last heading are kept: a stray `|` in the text makes them.
+    for row in rows { width = std.num.max(width, row.len()) }
+    out.push("<div class=\"table\"><table>\n<thead>\n<tr>")
+    for i in 0..width {
+        write_cell(mut out, "th", align_of(columns, i), if i < columns.len { columns[i].cell.slice(text) } else { text[0..0] }, mut inlines)
+    }
+    out.push("</tr>\n</thead>\n<tbody>\n")
+    for row in rows {
+        out.push("<tr>")
+        for i in 0..row.len() { write_cell(mut out, "td", align_of(columns, i), row[i].slice(text), mut inlines) }
+        out.push("</tr>\n")
+    }
+    out.push("</tbody>\n</table></div>\n")
+}
+
+priv fn align_of(columns: [md.TableColumn], i: u64) -> md.Align { if i < columns.len { columns[i].align } else { .None } }
+
+priv fn write_cell(mut out: str, tag: str, align: md.Align, text: [u8], mut inlines: md.Inlines) {
+    let class = match align {
+        .None | .Left => "",
+        .Center => " class=\"center\"",
+        .Right => " class=\"right\"",
+    }
+    out.push("<$tag$class>${phrase_cell_html(text, mut inlines)}</$tag>")
+}
+
+/// Code with a class on each part that stands out in its language.
+pub fn code_html(code: str, language: str) -> str {
+    let out = ""
+    each_tone(std.text.join(code.lines(), "\n"), language) { text, tone =>
+        let class = tone_class(tone)
+        out.push(if class.is_empty() { escape(text) } else { "<span class=\"$class\">${escape(text)}</span>" })
+    }
+    out
+}
+
+priv fn tone_class(tone: syntax.Tone) -> str {
+    match tone {
+        .Keyword => "keyword",
+        .StringLit => "string",
+        .Addition => "added",
+        .Deletion => "removed",
+        .Number | .Constant => "number",
+        .Type | .Info => "type",
+        .Function => "function",
+        .Comment => "comment",
+        .Plain | .Space | .Property | .Parameter | .Variable | .Operator | .Punctuation => "",
+    }
+}
+
+/// The formatting inside a paragraph, heading or table cell.
+priv struct PhraseHtml {
+    out: str = "",
+    /// The links and images still open, outermost first.
+    links: Vec<LinkHtml> = [],
+}
+
+/// Whether a link or image has an `a` element, and where its text starts.
+@derive(Copy)
+priv struct LinkHtml { is_anchor: bool, start: u64 }
+
+priv fn phrase_html(text: [u8], mut inlines: md.Inlines) -> str {
+    let p = PhraseHtml {}
+    inlines.parse(text) { part => p.add(part) }
+    p.out
+}
+
+/// [[phrase_html]], for a table's cell, where `\|` stands for a `|`.
+priv fn phrase_cell_html(text: [u8], mut inlines: md.Inlines) -> str {
+    let p = PhraseHtml {}
+    inlines.parse_cell(text) { part => p.add(part) }
+    p.out
+}
+
+priv fn PhraseHtml.add(mut p: PhraseHtml, part: md.Inline) {
+    match part {
+        .Text { text } | .Html { text } => p.out.push(escape(spaced(text))),
+        .Code { text } => p.out.push("<code>${escape(spaced(text))}</code>"),
+        .Autolink { kind, text, .. } => {
+            let shown = spaced(text)
+            p.open_link(match kind { .Email => "mailto:$shown", .Www => "http://$shown", .Uri | .Address => shown.clone() })
+            p.out.push(escape(shown))
+            p.end_link()
+        }
+        .Open { tag } => p.out.push("<${tag_name(tag)}>"),
+        .Close { tag } => p.out.push("</${tag_name(tag)}>"),
+        .Break { .. } => p.out.push("<br>"),
+        // An image is a link too, as showing it would load something from outside the page.
+        .Link { dest, .. } | .Image { dest, .. } => p.open_link(printable(dest)),
+        .EndLink => p.end_link(),
+        .EndImage => {
+            let start = p.links[p.links.len() - 1].start
+            let alt = p.out[start..].clone()
+            p.out = p.out[..start].clone()
+            p.out.push(if alt.is_empty() { "[image]" } else { "[image: $alt]" })
+            p.end_link()
+        }
+    }
+}
+
+priv fn PhraseHtml.open_link(mut p: PhraseHtml, address: str) {
+    let is_inside = false
+    for link in p.links { if link.is_anchor { is_inside = true } }
+    // HTML has no links inside links.
+    let is_anchor = !is_inside && is_safe_address(address)
+    if is_anchor { p.out.push("<a href=\"${escape(address)}\">") }
+    p.links.push(LinkHtml { is_anchor, start: p.out.len() })
+}
+
+priv fn PhraseHtml.end_link(mut p: PhraseHtml) {
+    let link = p.links.pop() ?? LinkHtml { is_anchor: false, start: 0 }
+    if link.is_anchor { p.out.push("</a>") }
+}
+
+/// Whether an address is relative, or for the web or mail. The parser says too, but of the address
+/// from before control characters were removed, which can hide a scheme such as `javascript:`.
+priv fn is_safe_address(address: str) -> bool {
+    // Browsers take two slashes of either kind for the start of a computer's name. On a page opened from
+    // a file, that means a shared folder.
+    if address.len() > 1 && is_slash(address.byte(0)) && is_slash(address.byte(1)) { return false }
+    for i in 0..address.len() {
+        let b = address.byte(i)
+        if b == '/' || b == '?' || b == '#' { return true }
+        if b == ':' {
+            let scheme = std.text.ascii_lower_str(address[..i].clone())
+            return scheme == "http" || scheme == "https" || scheme == "mailto"
+        }
+    }
+    true
+}
+
+priv fn is_slash(b: u8) -> bool { b == '/' || b == '\\' }
+
+priv fn tag_name(tag: md.Tag) -> str { match tag { .Strong => "strong", .Em => "em", .Del => "del" } }

@@ -1,0 +1,1292 @@
+namespace ccrender
+
+// Every test drives the CLI: arguments, files and standard input in; stdout, stderr and exit code out.
+
+const S1: str = "11111111-aaaa-4000-8000-000000000001"
+const S2: str = "22222222-bbbb-4000-8000-000000000002"
+const M1: str = "3f9a1c2e-1111-4000-8000-000000000001"
+const M2: str = "b01d77aa-2222-4000-8000-000000000002"
+const M3: str = "c0ffee00-3333-4000-8000-000000000003"
+
+/// A terminal 50 columns wide.
+layer Narrow: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { std.sys.Winsize { rows: 24, cols: 50, x_pixels: 0, y_pixels: 0 } }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } { () }
+}
+
+/// A machine in memory, on UTC, with captured output and no input.
+bundle TestHost = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, Narrow }
+
+struct Ran { code: u8, out: str, err: str }
+
+fn ran(args: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Env.Test.set("HOME", "/home/jo")
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = run(args)
+    Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+/// What `input` on standard input renders as, 60 columns wide.
+fn piped(input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(input)
+    ran(["--width", "60"])?.out
+}
+
+/// A JSONL record: `body` is everything between the shared leading and trailing fields.
+fn rec(id: str, ts: str, body: str) -> str {
+    "{\"isSidechain\":false,$body,\"uuid\":\"$id\",\"timestamp\":\"$ts\",\"cwd\":\"/home/jo/src/app\",\"sessionId\":\"$S1\"}\n"
+}
+
+fn human(id: str, ts: str, text: str) -> str {
+    rec(id, ts, "\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$text\"},\"origin\":{\"kind\":\"human\"}")
+}
+
+/// One line of the reply `msg`, which Claude Code writes one block at a time.
+fn part(msg: str, id: str, ts: str, block: str) -> str {
+    rec(id, ts, "\"message\":{\"id\":\"$msg\",\"model\":\"claude-opus-5-6\",\"role\":\"assistant\",\"content\":[$block],\"usage\":{\"input_tokens\":2000,\"cache_creation_input_tokens\":10000,\"cache_read_input_tokens\":200400,\"output_tokens\":999}},\"type\":\"assistant\"")
+}
+
+fn said(msg: str, id: str, ts: str, text: str) -> str { part(msg, id, ts, "{\"type\":\"text\",\"text\":\"$text\"}") }
+
+/// A question and its answer.
+fn exchange() -> str {
+    let text = human(M1, "2026-12-20T14:02:00.000Z", "fix the \\\"parser\\\"\\n\\nplease")
+    text.push(said("msg_1", M2, "2026-12-20T14:03:00.000Z", "The parser drops the last line."))
+    text
+}
+
+const EXCHANGE: str = r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:02  3f9a1c2e
+  fix the "parser"
+
+  please
+
+Claude  14:03  b01d77aa  opus-5-6  212k tokens
+  The parser drops the last line.
+"#
+
+test "prints the conversation in a file, or on standard input" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["--width", "60", "/s.jsonl"])?
+        assert r.err == ""
+        assert r.out == EXCHANGE
+        assert r.code == 0
+        assert piped(exchange())? == EXCHANGE
+    }
+}
+
+test "lines of one reply are one message, with the first line's time and ID" {
+    provide { TestHost } {
+        let text = said("msg_1", M1, "2026-12-20T14:03:00.000Z", "Running the tests.")
+        text.push(part("msg_1", "aaaaaaaa-1", "2026-12-20T14:04:00.000Z", r#"{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"just test"}}"#))
+        text.push(rec("aaaaaaaa-2", "2026-12-20T14:05:00.000Z", r#""type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"ok"}]}"#))
+        text.push(human(M3, "2026-12-20T14:06:00.000Z", "hurry up"))
+        text.push(said("msg_1", M2, "2026-12-20T14:07:00.000Z", "They pass."))
+        assert piped(text)? == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+Claude  14:03  3f9a1c2e  opus-5-6  212k tokens
+  Running the tests.
+
+  $ just test
+  │ ok
+
+  They pass.
+
+You  14:06  c0ffee00
+  hurry up
+"#
+    }
+}
+
+test "a new title bar whenever the session changes, in input order" {
+    provide { TestHost } {
+        let one = human(M1, "2026-12-20T14:02:00.000Z", "one")
+        let two = human(M2, "2026-12-05T09:00:00.000Z", "two").replace(S1, S2).replace("/home/jo/src/app", "/opt/tool")
+        let three = human(M3, "2026-12-20T14:08:00.000Z", "three")
+        std.sys.write_text("/1.jsonl", one)?
+        std.sys.write_text("/2.jsonl", two)?
+        std.sys.write_text("/3.jsonl", three)?
+        let expected = r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:02  3f9a1c2e
+  one
+
+━━ /opt/tool · 5 Dec 2026 · session 22222222 ━━━━━━━━━━━━━━━
+
+You  09:00  b01d77aa
+  two
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:08  c0ffee00
+  three
+"#
+        assert ran(["--width=60", "/1.jsonl", "/2.jsonl", "/3.jsonl"])?.out == expected
+        assert piped("$one$two$three")? == expected
+        assert ran(["--fields", "none", "--width=60", "/1.jsonl", "/3.jsonl"])?.out == "━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━\n\nYou\n  one\n\nYou\n  three\n"
+    }
+}
+
+test "each subagent has a title bar, though it shares its session's ID" {
+    provide { TestHost } {
+        let agent = "a1b2c3d4e5f600001"
+        let asked = human(M2, "2026-12-20T14:03:00.000Z", "look into it").replace("\"isSidechain\":false", "\"isSidechain\":true,\"agentId\":\"$agent\"")
+        let other = asked.replace(agent, "a9f8e7d6c5b400002")
+        let text = "${human(M1, "2026-12-20T14:02:00.000Z", "one")}$asked$asked$other${human(M3, "2026-12-20T14:08:00.000Z", "two")}"
+        std.sys.Stdio.Capture.feed_text(text)
+        assert ran(["--width=70", "--fields=none"])?.out == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━━━━━━━━━━━
+
+You
+  one
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 · subagent a1b2c3d4 ━━━━
+
+Prompt
+  look into it
+
+Prompt
+  look into it
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 · subagent a9f8e7d6 ━━━━
+
+Prompt
+  look into it
+
+━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━━━━━━━━━━━
+
+You
+  two
+"#
+        assert piped(asked)?.starts_with("━━ ~/src/app ${"━".repeat(47)}\n20 Dec 2026 · session 11111111 · subagent a1b2c3d4\n\nPrompt  ")
+    }
+}
+
+test "types that are off, and records that aren't messages, are left out" {
+    provide { TestHost } {
+        let t = "2026-12-20T14:00:00.000Z"
+        let hidden: Vec<str> = [
+            "{\"type\":\"summary\",\"summary\":\"a title\"}\n",
+            rec("a", t, r#""type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["You are"]}"#),
+            rec("b", t, r#""type":"user","message":{"content":"a skill"},"isMeta":true"#),
+            rec("c", t, r#""type":"user","message":{"content":[{"type":"tool_result","content":"output"}]}"#),
+            rec("d", t, r#""type":"user","message":"a shape from the future""#),
+            "{\"type\":7}\n",
+            part("msg_1", "e", t, r#"{"type":"thinking","thinking":"hmm"}"#),
+            part("msg_1", "f", t, r#"{"type":"text","text":"\n\n"}"#),
+        ]
+        std.sys.write_text("/s.jsonl", std.text.join(hidden, ""))?
+        let r = ran(["/s.jsonl"])?
+        assert r.out == ""
+        assert r.err == ""
+        assert r.code == 1
+        // A session's title and a reply's name line come from what is shown.
+        let shown = rec("0e000000-1", t, r#""type":"user","message":{"content":"a skill"},"isMeta":true"#).replace("/home/jo/src/app", "/elsewhere")
+        shown.push(part("msg_2", "0f000000-2", "2026-12-20T14:01:00.000Z", r#"{"type":"thinking","thinking":""}"#))
+        shown.push(said("msg_2", M2, "2026-12-20T14:03:00.000Z", "The parser drops the last line."))
+        std.sys.write_text("/s.jsonl", shown)?
+        assert ran(["--width=60", "/s.jsonl"])?.out.starts_with("━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━\n\nClaude  14:03  b01d77aa  ")
+    }
+}
+
+/// One line of each type that has text of its own, and a call with its result.
+fn every_type() -> str {
+    let t = "2026-12-20T14:02:00.000Z"
+    std.text.join([
+        rec("5e000000-1", t, r#""type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["You are *terse*.","Be kind."]}"#),
+        human(M1, t, "fix the parser"),
+        rec("3e000000-1", t, r#""type":"user","message":{"content":"a skill\n\nwith steps"},"isMeta":true"#),
+        part("msg_1", M2, t, r#"{"type":"thinking","thinking":"The *last* line\n\nis dropped"}"#),
+        said("msg_1", "aaaaaaaa-1", t, "Running the tests."),
+        call("msg_1", "aaaaaaaa-2", "toolu_a", "Grep", r#"{"pattern":"just test","head_limit":5}"#),
+        result("aaaaaaaa-3", "toolu_a", r#""ok\npassed=4""#),
+    ], "")
+}
+
+/// One line of the reply `msg`, calling a tool.
+fn call(msg: str, id: str, call_id: str, tool: str, input: str) -> str {
+    part(msg, id, "2026-12-20T14:03:00.000Z", "{\"type\":\"tool_use\",\"id\":\"$call_id\",\"name\":\"$tool\",\"input\":$input}")
+}
+
+/// What a tool gave back for `call_id`.
+fn result(id: str, call_id: str, content: str) -> str {
+    rec(id, "2026-12-20T14:04:00.000Z", "\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$call_id\",\"content\":$content}]}")
+}
+
+/// What `args` print, 60 columns wide with bare names, after the title bar.
+fn shown(args: Vec<str>, input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(input)
+    let all: Vec<str> = ["--width=60", "--fields=none"]
+    for a in args { all.push(a.clone()) }
+    let out = ran(all)?.out
+    out[(out.find("\n\n") ?? 0) + 2..].clone()
+}
+
+test "piped lines show every type in full, and files only what people and Claude wrote" {
+    provide { TestHost } {
+        assert shown([], every_type())? == r#"System prompt
+  You are terse.
+
+  Be kind.
+
+You
+  fix the parser
+
+Added by Claude Code
+  a skill
+
+  with steps
+
+Claude
+  Thinking
+    The last line
+
+    is dropped
+
+  Running the tests.
+
+  Grep
+    pattern: just test
+    head_limit: 5
+  │ ok
+  │ passed=4
+"#
+        std.sys.write_text("/s.jsonl", every_type())?
+        assert shown(["/s.jsonl"], "")? == "You\n  fix the parser\n\nClaude\n  Running the tests.\n"
+    }
+}
+
+test "--show changes only the types it names" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", every_type())?
+        let system = "System prompt\n  You are terse.\n\n  Be kind.\n"
+        assert shown(["--show=all=off,system"], every_type())? == system
+        assert shown(["--show", "all=off", "--show=system=full", "/s.jsonl"], "")? == system
+        let tools = "Claude\n  Grep\n    pattern: just test\n    head_limit: 5\n  │ ok\n  │ passed=4\n"
+        assert shown(["--show", "all=off, tools"], every_type())? == tools
+        assert shown(["--show", "user=off,assistant=off,tool_use,tool-result", "/s.jsonl"], "")? == tools
+        assert shown(["--show", "all=off,tool-use"], every_type())? == "Claude\n  Grep\n    pattern: just test\n    head_limit: 5\n"
+        assert shown(["--show", "all=off,tool-result"], every_type())? == "Tool result\n  │ ok\n  │ passed=4\n"
+        assert shown(["--show=meta", "/s.jsonl"], "")? == "You\n  fix the parser\n\nAdded by Claude Code\n  a skill\n\n  with steps\n\nClaude\n  Running the tests.\n"
+        assert ran(["--show=all=off", "/s.jsonl"])?.code == 1
+    }
+}
+
+test "each result goes under its own call, even when calls ran in parallel" {
+    provide { TestHost } {
+        let text = std.text.join([
+            call("msg_1", "a-1", "toolu_a", "Grep", r#"{"pattern":"x"}"#),
+            call("msg_1", "a-2", "toolu_b", "Glob", "{}"),
+            result("a-3", "toolu_b", r#""second""#),
+            call("msg_1", "a-4", "toolu_c", "Read", r#"{"file_path":"/a"}"#),
+            result("a-5", "toolu_a", r#""first""#),
+            result("a-6", "toolu_z", r#""from elsewhere""#),
+        ], "")
+        assert shown([], text)? == r#"Claude
+  Grep
+    pattern: x
+  │ first
+
+  Glob
+  │ second
+
+  Read  /a
+
+Tool result
+  │ from elsewhere
+"#
+        // Another session's result isn't an answer to this one's call.
+        let other = result("a-7", "toolu_c", r#""other""#).replace(S1, S2)
+        assert shown([], "$text$other")?.ends_with("\n\nTool result\n  │ other\n")
+        // Nor is a second result for the same call, which has to go somewhere.
+        assert shown([], "$text${result("a-8", "toolu_a", r#""again""#)}")?.ends_with("\n  │ from elsewhere\n\nTool result\n  │ again\n")
+    }
+}
+
+test "--no-group prints each line by itself" {
+    provide { TestHost } {
+        let text = std.text.join([
+            said("msg_1", "a-1", "2026-12-20T14:03:00.000Z", "Running the tests."),
+            call("msg_1", "a-2", "toolu_a", "Glob", "{}"),
+            result("a-3", "toolu_a", r#""ok""#),
+        ], "")
+        assert shown(["--no-group", "--fields=id"], text)? == r#"Claude  a
+  Running the tests.
+
+Claude  a
+  Glob
+
+Tool result  a
+  │ ok
+"#
+        // A line that holds several blocks is still one message.
+        assert shown(["--no-group"], part("msg_1", "a-1", "2026-12-20T14:03:00.000Z", r#"{"type":"text","text":"one"},{"type":"text","text":"two"}"#))? == "Claude\n  one\n\n  two\n"
+    }
+}
+
+/// The rows a tool result prints as, without their indentation.
+fn output_rows(args: Vec<str>, content: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let out = shown(args, result("a-1", "toolu_a", content))?
+    let rows = out.replace("\n  ", "\n")
+    rows[(rows.find("\n") ?? 0) + 1..].clone()
+}
+
+/// `n` lines, as they are in JSON.
+fn numbered(n: u64) -> str { std.text.join([std.text.show(i) for i in 1..=n], "\\n") }
+
+test "long tool input and output are cut, with a count of what's hidden" {
+    provide { TestHost } {
+        assert output_rows([], "\"${numbered(20)}\"")?.ends_with("│ 19\n│ 20\n")
+        assert output_rows([], "\"${numbered(21)}\"")?.ends_with("│ 19\n│ 20\n│ … 1 more line\n")
+        assert output_rows([], "\"${numbered(260)}\"")?.ends_with("│ 20\n│ … 240 more lines\n")
+        assert output_rows(["--max-lines", "2"], "\"${numbered(5)}\"")? == "│ 1\n│ 2\n│ … 3 more lines\n"
+        assert output_rows(["--max-lines=0"], "\"${numbered(5)}\"")? == "│ … 5 more lines\n"
+        assert output_rows(["--no-limit"], "\"${numbered(260)}\"")?.ends_with("│ 259\n│ 260\n")
+        // Input and output each have the limit to themselves.
+        let both = "${call("msg_1", "a-1", "toolu_a", "Save", "{\"path\":\"/a\",\"text\":\"${numbered(4)}\"}")}${result("a-2", "toolu_a", "\"${numbered(4)}\"")}"
+        assert shown(["--max-lines=3"], both)? == r#"Claude
+  Save
+    path: /a
+    text: 1
+    2
+    … 2 more lines
+  │ 1
+  │ 2
+  │ 3
+  │ … 1 more line
+"#
+        // Nothing else is ever cut.
+        let long = human(M1, "2026-12-20T14:02:00.000Z", numbered(60))
+        assert shown(["--max-lines=3"], long)?.ends_with("\n  59\n  60\n")
+        assert shown(["--max-lines=3"], rec("a", "2026-12-20T14:02:00.000Z", "\"type\":\"user\",\"message\":{\"content\":\"${numbered(60)}\"},\"isMeta\":true"))?.ends_with("\n  59\n  60\n")
+    }
+}
+
+test "tool input and output wrap to the width, and each row counts towards the limit" {
+    provide { TestHost } {
+        assert output_rows(["--width=14"], r#""one two three\n\n\tfour""#)? == "│ one two\n│ three\n│\n│     four\n"
+        // An unbroken line, such as minified JSON, would otherwise fill the screen.
+        assert output_rows(["--width=14", "--max-lines=2"], r#""abcdefghijklmnopqrstuvwxyz0123456789""#)? == "│ abcdefghij\n│ klmnopqrst\n│ … 2 more lines\n"
+        assert output_rows(["--width=14"], r#""\u4f60\u597d\u4e16\u754c\u4f60\u597d""#)? == "│ 你好世界你\n│ 好\n"
+        // Indentation wider than the row goes, rather than the text.
+        assert output_rows(["--width=14"], r#""a\n                    b c""#)? == "│ a\n│ b c\n"
+        assert shown(["--width=14"], call("msg_1", "a-1", "toolu_a", "Read", r#"{"path":"/a/long/one"}"#))? == "Claude\n  Read\n    path:\n    /a/long/on\n    e\n"
+    }
+}
+
+test "a result with no text says so" {
+    provide { TestHost } {
+        assert output_rows([], r#""""#)? == "│ (no output)\n"
+        assert output_rows([], "[]")? == "│ (no output)\n"
+        assert output_rows([], r#"[{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"Monitor"}]"#)? == "│ WebFetch\n│ Monitor\n"
+    }
+}
+
+test "short is one line for each block, of every type" {
+    provide { TestHost } {
+        assert shown(["--show=all=short"], every_type())? == r#"System prompt
+  You are *terse*.
+  Be kind.
+
+You
+  fix the parser
+
+Added by Claude Code
+  a skill with steps
+
+Claude
+  Thinking  The *last* line is dropped
+  Running the tests.
+  Grep  pattern: just test head_limit: 5
+  │ ok passed=4
+"#
+        assert shown(["--show=all=short", "--width=20"], every_type())? == r#"System prompt
+  You are *terse*.
+  Be kind.
+
+You
+  fix the parser
+
+Added by Claude Code
+  a skill with steps
+
+Claude
+  Thinking  The *la…
+  Running the tests.
+  Grep  pattern: ju…
+  │ ok passed=4
+"#
+        // Blocks in full keep the blank lines around them.
+        assert shown(["--show=all=off,assistant,tool-use=short"], every_type())? == "Claude\n  Running the tests.\n\n  Grep  pattern: just test head_limit: 5\n"
+        let calls = "${call("msg_1", "a-1", "toolu_a", "Glob", "{}")}${result("a-2", "toolu_a", r#""1\n2""#)}${call("msg_1", "a-3", "toolu_b", "Glob", "{}")}"
+        assert shown(["--show=tool-use=short"], calls)? == "Claude\n  Glob\n  │ 1\n  │ 2\n\n  Glob\n"
+        assert shown(["--show=tool-result=short"], calls)? == "Claude\n  Glob\n  │ 1 2\n\n  Glob\n"
+        assert shown(["--show=tools=short", "--max-lines=0"], calls)? == "Claude\n  Glob\n  │ 1 2\n  Glob\n"
+        assert shown(["--show=tools=short", "--width=12"], call("msg_1", "a-1", "toolu_a", "mcp__docs__search", r#"{"q":"x"}"#))? == "Claude\n  mcp__docs…\n"
+        // Wide characters are measured in columns.
+        assert output_rows(["--show=tools=short", "--width=11"], r#""\u4f60\u597d\u4e16\u754c""#)? == "│ 你好世…\n"
+    }
+}
+
+/// [[result]], of a call that failed.
+fn failure(id: str, call_id: str, content: str) -> str { result(id, call_id, content).replace("\"type\":\"tool_result\"", "\"type\":\"tool_result\",\"is_error\":true") }
+
+test "failed calls are red, and say so without color" {
+    provide { TestHost } {
+        let text = "${call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"ls"}"#)}${failure("a-2", "toolu_a", r#""Exit code 1""#)}${failure("a-3", "toolu_z", r#""no such file""#)}${result("a-4", "toolu_y", r#""ok""#)}"
+        assert shown([], text)? == r#"Claude
+  Bash failed
+  $ ls
+  │ Exit code 1
+
+Failed tool result
+  │ no such file
+
+Tool result
+  │ ok
+"#
+        assert shown(["--show=tools=short"], text)?.starts_with("Claude\n  Bash failed  $ ls\n  │ Exit code 1\n\nFailed tool result\n  │ no such file\n")
+        // A call says so even when its result isn't shown.
+        assert shown(["--show=all=off,tool-use"], text)? == "Claude\n  Bash failed\n  $ ls\n"
+        let colored = shown(["--color=always"], text)?
+        assert colored.contains("\n  \x1b[1;31mBash failed\x1b[0m\n  \x1b[1m$ \x1b[0mls\n  \x1b[31m│\x1b[0m Exit code 1\n")
+        assert colored.contains("\n\x1b[1;31mFailed tool result\x1b[0m\n  \x1b[31m│\x1b[0m no such file\n")
+        assert colored.contains("\n\x1b[1mTool result\x1b[0m\n  \x1b[2m│\x1b[0m ok\n")
+    }
+}
+
+test "thinking is dim, and what a tool was given and gave back is plain" {
+    provide { TestHost } {
+        let colored = shown(["--color=always", "--max-lines=1"], every_type())?
+        assert colored.contains("\n  \x1b[2mThinking\x1b[0m\n    \x1b[2mThe \x1b[0m\x1b[2;3mlast\x1b[0m\x1b[2m line\x1b[0m\n")
+        assert colored.ends_with("\n  \x1b[1mGrep\x1b[0m\n    pattern: just test\n    \x1b[2m… 1 more line\x1b[0m\n  \x1b[2m│\x1b[0m ok\n  \x1b[2m│\x1b[0m \x1b[2m… 1 more line\x1b[0m\n")
+    }
+}
+
+/// [[result]], with the details that Claude Code keeps beside it.
+fn detailed(id: str, call_id: str, content: str, details: str) -> str { result(id, call_id, content).replace("\"type\":\"user\",", "\"type\":\"user\",\"toolUseResult\":$details,") }
+
+test "Bash is a command with its output, then the files it changed as a diff" {
+    provide { TestHost } {
+        let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"sed -i s/a/b/ *.ts &&\n  just test","description":"Rename"}"#)
+        assert shown([], run)? == "Claude\n  $ sed -i s/a/b/ *.ts &&\n      just test\n"
+        let plain = detailed("a-2", "toolu_a", r#""ok\npassed=4""#, r#"{"stdout":"ok\npassed=4","stderr":""}"#)
+        assert shown([], "$run$plain")? == "Claude\n  $ sed -i s/a/b/ *.ts &&\n      just test\n  │ ok\n  │ passed=4\n"
+        let changed = r#"{"stdout":"ok","bashEditDiff":{"changedFiles":["/w/a.ts","/w/new.ts","/w/big.json","/w/old.ts"],"moreFiles":3,"files":[
+            {"filePath":"/w/a.ts","hunks":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":2,"lines":[" x","-a","+b"]},{"oldStart":9,"oldLines":0,"newStart":9,"newLines":1,"lines":["+c"]}]},
+            {"filePath":"/w/new.ts","created":true,"hunks":[{"oldStart":0,"oldLines":0,"newStart":1,"newLines":1,"lines":["+d"]}]},
+            {"filePath":"/w/old.ts","deleted":true,"hunks":[{"oldStart":1,"oldLines":1,"newStart":0,"newLines":0,"lines":["-e"]}]}]}}"#.replace("\n", "")
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""ok""#, changed)}")? == r#"Claude
+  $ sed -i s/a/b/ *.ts &&
+      just test
+  │ ok
+  │
+  │ --- /w/a.ts
+  │ +++ /w/a.ts
+  │ @@ -1,2 +1,2 @@
+  │  x
+  │ -a
+  │ +b
+  │ @@ -9,0 +9,1 @@
+  │ +c
+  │ --- /dev/null
+  │ +++ /w/new.ts
+  │ @@ -0,0 +1,1 @@
+  │ +d
+  │ --- /w/old.ts
+  │ +++ /dev/null
+  │ @@ -1,1 +0,0 @@
+  │ -e
+  │
+  │ Also changed:
+  │ /w/big.json
+  │ and 2 more files
+"#
+        // A file with no diff, or one that can't be read, is still named.
+        let unseen = r#"{"bashEditDiff":{"changedFiles":["/w/big.json","/w/a.ts"],"moreFiles":1,"files":[{"filePath":"/w/a.ts","hunks":[{"lines":["-a"]}]}]}}"#
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""""#, unseen)}")?.ends_with("\n      just test\n  │ Also changed:\n  │ /w/big.json\n  │ /w/a.ts\n")
+        // With no output, the changes are what came of it.
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""""#, changed)}")?.contains("\n      just test\n  │ --- /w/a.ts\n")
+    }
+}
+
+test "Edit is a path, then a diff from its result, or from its strings without one" {
+    provide { TestHost } {
+        let edit = call("msg_1", "a-1", "toolu_a", "Edit", r#"{"file_path":"/w/a.ts","old_string":"let a\n\n  let b\n}","new_string":"let a\n\n  let c\n  let d\n}"}"#)
+        assert shown([], edit)? == "Claude\n  Edit  /w/a.ts\n     let a\n\n    -  let b\n    +  let c\n    +  let d\n     }\n"
+        let patch = r#"{"filePath":"/w/a.ts","structuredPatch":[{"oldStart":7,"oldLines":3,"newStart":7,"newLines":4,"lines":[" "," ","-  let b","+  let c","+  let d"," }"]}]}"#
+        let done = detailed("a-2", "toolu_a", r#""The file /w/a.ts has been updated successfully.""#, patch)
+        let applied = "Claude\n  Edit  /w/a.ts\n    @@ -7,3 +7,4 @@\n\n\n    -  let b\n    +  let c\n    +  let d\n     }\n"
+        assert shown([], "$edit$done")? == applied
+        assert shown(["--color=always"], "$edit$done")?.contains("\n  \x1b[1mEdit\x1b[0m  /w/a.ts\n    \x1b[36m@@ -7,3 +7,4 @@\x1b[0m\n\n\n    \x1b[31m-  let b\x1b[0m\n    \x1b[32m+  let c\x1b[0m\n")
+        // Without the details, the result's text may say something that matters.
+        assert shown([], "$edit${result("a-2", "toolu_a", r#""updated""#)}")?.ends_with("\n     }\n  │ updated\n")
+        assert shown(["--show=tool-result=off"], "$edit$done")?.contains("\n  Edit  /w/a.ts\n     let a\n")
+        assert shown([], call("msg_1", "a-1", "toolu_a", "Edit", r#"{"file_path":"/w/a.ts","old_string":"x\na\nx","new_string":"x\nx"}"#))? == "Claude\n  Edit  /w/a.ts\n     x\n    -a\n     x\n"
+        assert shown([], call("msg_1", "a-1", "toolu_a", "Edit", r#"{"file_path":"/w/a.ts","old_string":"","new_string":"x"}"#))? == "Claude\n  Edit  /w/a.ts\n    +x\n"
+    }
+}
+
+test "Write is a path and highlighted code" {
+    provide { TestHost } {
+        let write = call("msg_1", "a-1", "toolu_a", "Write", r#"{"file_path":"/w/a.ts","content":"const a = 1\n\n\tgo()\n"}"#)
+        let shown_as = "Claude\n  Write  /w/a.ts\n    const a = 1\n\n        go()\n"
+        assert shown([], write)? == shown_as
+        assert shown([], "$write${detailed("a-2", "toolu_a", r#""File created successfully at: /w/a.ts""#, r#"{"type":"create","filePath":"/w/a.ts"}"#)}")? == shown_as
+        assert shown([], "$write${result("a-2", "toolu_a", r#""File created""#)}")? == "$shown_as  │ File created\n"
+        assert shown(["--color=always"], write)?.contains("\n  \x1b[1mWrite\x1b[0m  /w/a.ts\n    \x1b[35mconst\x1b[0m a = \x1b[33m1\x1b[0m\n")
+        // A name with no extension, in a folder that seems to have one.
+        assert shown(["--color=always"], write.replace("/w/a.ts", "/w.ts/a"))?.contains("  /w.ts/a\n    const a = 1\n")
+        assert shown([], call("msg_1", "a-1", "toolu_a", "Write", r#"{"file_path":"/w/a.ts","content":""}"#))? == "Claude\n  Write  /w/a.ts\n"
+    }
+}
+
+test "Read is a path and highlighted code, numbered as in the file" {
+    provide { TestHost } {
+        let read = call("msg_1", "a-1", "toolu_a", "Read", r#"{"file_path":"/w/a.ts","offset":8}"#)
+        assert shown([], read)? == "Claude\n  Read  /w/a.ts\n"
+        let text = r#""8\t\n9\tconst a = 1\n10\t\n11\t  go()""#
+        let done = detailed("a-2", "toolu_a", text, r#"{"type":"text","file":{"filePath":"/w/a.ts","content":"\nconst a = 1\n\n  go()\n","startLine":8,"numLines":4,"totalLines":40}}"#)
+        assert shown([], "$read$done")? == r#"Claude
+  Read  /w/a.ts
+  │  8
+  │  9  const a = 1
+  │ 10
+  │ 11    go()
+"#
+        assert shown(["--color=always"], "$read$done")?.contains("\n  \x1b[2m│\x1b[0m \x1b[2m 9  \x1b[0m\x1b[35mconst\x1b[0m a = \x1b[33m1\x1b[0m\n")
+        // Only the first row of a wrapped line has its number.
+        assert shown(["--width=14", "--max-lines=4"], "$read$done")?.ends_with("\n  │  9  const\n  │     a = 1\n  │ 10\n  │     … 1 more line\n")
+        // Without the details, the numbers are in the text.
+        let bare = result("a-2", "toolu_a", text)
+        assert shown([], "$read$bare")? == shown([], "$read$done")?
+        assert shown(["--color=always"], "$read$bare")? == shown(["--color=always"], "$read$done")?
+        for (odd, rows) in [
+            ("8\\tconst a\\n10\\tb", "8   const a\n  │ 10  b"),
+            ("8\\tconst a\\nand more", "8   const a\n  │ and more"),
+            ("eight\\tconst a", "eight   const a"),
+            ("8 const a", "8 const a"),
+            ("18446744073709551615\\ta\\nb", "18446744073709551615    a\n  │ b"),
+        ] {
+            assert shown([], "$read${result("a-2", "toolu_a", "\"$odd\"")}")? == "Claude\n  Read  /w/a.ts\n  │ $rows\n"
+        }
+        // Files that aren't text are shown as they came.
+        assert shown([], "$read${detailed("a-2", "toolu_a", "[${image("image/png", 30)}]", r#"{"type":"image","file":{"base64":"AAAA"}}"#)}")? == "Claude\n  Read  /w/a.ts\n  │ [image: PNG, 30B]\n"
+        assert shown([], "$read${detailed("a-2", "toolu_a", r#""The file is empty.""#, r#"{"type":"text","file":{"content":"","startLine":1}}"#)}")?.ends_with("\n  │ The file is empty.\n")
+    }
+}
+
+test "Agent is a prompt, then whether it was launched or finished, with its answer" {
+    provide { TestHost } {
+        let agent = call("msg_1", "a-1", "toolu_a", "Agent", r#"{"description":"Find the bug","subagent_type":"Explore","prompt":"Read *all* of it.\n\n- a\n- b"}"#)
+        let asked = "Claude\n  Agent  Explore · Find the bug\n    Read all of it.\n\n    - a\n    - b\n"
+        assert shown([], agent)? == asked
+        let launched = detailed("a-2", "toolu_a", r#"[{"type":"text","text":"Async agent launched successfully."}]"#, r#"{"isAsync":true,"status":"async_launched","agentId":"a1"}"#)
+        assert shown([], "$agent$launched")? == "$asked  │ Launched in the background\n"
+        let answer = r#"{"status":"completed","content":[{"type":"text","text":"It's in **b**.\n\n1. Fix it"},{"type":"text","text":"Bye"}]}"#
+        let finished = detailed("a-2", "toolu_a", r#""It's in **b**. and more""#, answer)
+        assert shown([], "$agent$finished")? == "$asked  │ Finished\n  │\n  │ It's in b.\n  │\n  │ 1. Fix it\n  │\n  │ Bye\n"
+        assert shown(["--color=always"], "$agent$finished")?.contains("\n  \x1b[2m│\x1b[0m \x1b[2mFinished\x1b[0m\n")
+        // A report sent as a message is kept apart from the note about it.
+        let report = answer.replace("\"status\"", "\"handbackReport\":{\"text\":\"Line 3.\",\"toolUseId\":\"t\"},\"status\"")
+        assert shown([], "$agent${detailed("a-2", "toolu_a", r#""sent""#, report)}")? == "$asked  │ Finished\n  │\n  │ Line 3.\n"
+        assert shown([], "$agent${detailed("a-2", "toolu_a", r#""Waiting.""#, r#"{"status":"queued"}"#)}")? == "$asked  │ Waiting.\n"
+        // The prompt and the answer each have the limit to themselves.
+        assert shown(["--max-lines=2"], "$agent$finished")? == "Claude\n  Agent  Explore · Find the bug\n    Read all of it.\n\n    … 2 more lines\n  │ Finished\n  │\n  │ It's in b.\n  │\n  │ … 3 more lines\n"
+        // However long a line is, in code or not.
+        let long = agent.replace("- a\\n- b", "```\\n${"x".repeat(100)}\\n```\\n\\n${"y".repeat(100)}")
+        assert shown(["--max-lines=3"], long)? == "Claude\n  Agent  Explore · Find the bug\n    Read all of it.\n\n      ${"x".repeat(54)}\n    … 4 more lines\n"
+        assert shown(["--max-lines=0"], agent)? == "Claude\n  Agent  Explore · Find the bug\n    … 4 more lines\n"
+        assert shown(["--show=tools=short"], agent)? == "Claude\n  Agent  Explore · Find the bug\n"
+        assert shown([], agent.replace("\"subagent_type\":\"Explore\",", ""))?.starts_with("Claude\n  Agent  Find the bug\n")
+    }
+}
+
+test "AskUserQuestion is each question with its answer" {
+    provide { TestHost } {
+        let ask = call("msg_1", "a-1", "toolu_a", "AskUserQuestion", r#"{"questions":[{"question":"Which *store*?","header":"Store","options":[{"label":"Postgres","description":"d"}]},{"question":"Which days?","header":"Days","multiSelect":true,"options":[]}]}"#)
+        assert shown([], ask)? == "Claude\n  AskUserQuestion\n    Which *store*?\n\n    Which days?\n"
+        let answers = r#"{"questions":[],"answers":{"Which days?":"Mon, Tue","Which *store*?":"Postgres"},"annotations":{"Which *store*?":{"notes":"for now"}}}"#
+        let answered = detailed("a-2", "toolu_a", r#""Your questions have been answered.""#, answers)
+        assert shown([], "$ask$answered")? == r#"Claude
+  AskUserQuestion
+    Which *store*?
+  │ Postgres
+  │
+  │ for now
+
+    Which days?
+  │ Mon, Tue
+"#
+        assert shown(["--show=tools=short"], "$ask$answered")? == "Claude\n  AskUserQuestion  Which *store*? Which days?\n  │ Postgres for now Mon, Tue\n"
+        assert shown(["--show=tool-use=short"], "$ask$answered")?.ends_with("  Which *store*? Which days?\n  │ Postgres\n  │\n  │ for now\n  │\n  │ Mon, Tue\n")
+        assert shown(["--show=tool-result=short"], "$ask$answered")?.ends_with("    Which *store*?\n  │ Postgres for now\n\n    Which days?\n  │ Mon, Tue\n")
+        // An answer to a question that wasn't asked is only in the text.
+        let other = answered.replace("\"Which days?\":", "\"Which?\":")
+        assert shown([], "$ask$other")? == "Claude\n  AskUserQuestion\n    Which *store*?\n\n    Which days?\n\n  │ Your questions have been answered.\n"
+        assert shown([], "$ask${failure("a-2", "toolu_a", r#""Declined""#)}")? == "Claude\n  AskUserQuestion failed\n    Which *store*?\n\n    Which days?\n\n  │ Declined\n"
+    }
+}
+
+test "a path or description too long to go beside the name goes under it" {
+    provide { TestHost } {
+        let read = call("msg_1", "a-1", "toolu_a", "Read", r#"{"file_path":"/w/long/a.ts"}"#)
+        assert shown(["--width=20"], read)? == "Claude\n  Read  /w/long/a.ts\n"
+        assert shown(["--width=19"], read)? == "Claude\n  Read\n    /w/long/a.ts\n"
+        assert shown(["--width=10"], "$read${failure("a-2", "toolu_a", r#""gone""#)}")? == "Claude\n  Read\n  failed\n    /w/long/a.ts\n  │ gone\n"
+        assert shown(["--width=16"], call("msg_1", "a-1", "toolu_a", "Agent", r#"{"description":"Find every bug","prompt":"go"}"#))? == "Claude\n  Agent\n    Find every\n    bug\n    go\n"
+    }
+}
+
+test "paths in the home directory start with ~" {
+    provide { TestHost } {
+        for (tool, input) in [("Read", "{}"), ("Write", r#"{"content":""}"#), ("Edit", r#"{"old_string":"a","new_string":"b"}"#)] {
+            let text = call("msg_1", "a-1", "toolu_a", tool, input.replace("{", "{\"file_path\":\"/home/jo/w/a.ts\"${if input == "{}" { "" } else { "," }}"))
+            assert shown([], text)?.starts_with("Claude\n  $tool  ~/w/a.ts\n")
+            assert shown(["--show=tools=short"], text)? == "Claude\n  $tool  ~/w/a.ts\n"
+        }
+        let run = call("msg_1", "a-1", "toolu_a", "Bash", r#"{"command":"ls /home/jo/w"}"#)
+        let changed = r#"{"bashEditDiff":{"changedFiles":["/home/jo/w/a","/home/jo/b","/home/joan/c"],"files":[{"filePath":"/home/jo/w/a","hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":0,"lines":["-/home/jo"]}]}]}}"#
+        // What was typed, and what's in files, stays as it is.
+        assert shown([], "$run${detailed("a-2", "toolu_a", r#""/home/jo/w/a""#, changed)}")? == r#"Claude
+  $ ls /home/jo/w
+  │ /home/jo/w/a
+  │
+  │ --- ~/w/a
+  │ +++ ~/w/a
+  │ @@ -1,1 +1,0 @@
+  │ -/home/jo
+  │
+  │ Also changed:
+  │ ~/b
+  │ /home/joan/c
+"#
+    }
+}
+
+test "a known tool with unexpected input or details has the general layout" {
+    provide { TestHost } {
+        for (tool, input, lines) in [
+            ("Bash", r#"{"command":["ls"]}"#, "command: ls"),
+            ("Bash", r#"{"script":"ls"}"#, "script: ls"),
+            ("Edit", r#"{"file_path":"/a","edits":[{"old_string":"x"}]}"#, "file_path: /a\n    old_string: x"),
+            ("Write", r#"{"file_path":"/a","content":7}"#, "file_path: /a\n    content: 7"),
+            ("Read", r#"{"path":"/a"}"#, "path: /a"),
+            ("Edit", r#"{"file_path":"/a","old_string":"","new_string":""}"#, "file_path: /a\n    old_string:\n    new_string:"),
+            // Lines hide that only their endings differ.
+            ("Edit", r#"{"file_path":"/a","old_string":"x\r\ny","new_string":"x\ny"}"#, "file_path: /a\n    old_string: x\n    y\n    new_string: x\n    y"),
+            ("Agent", r#"{"prompt":"go"}"#, "prompt: go"),
+            ("Agent", r#"{"description":"d","prompt":""}"#, "description: d\n    prompt:"),
+            ("AskUserQuestion", r#"{"questions":[]}"#, ""),
+            ("AskUserQuestion", r#"{"questions":["why?"]}"#, "questions: why?"),
+        ] {
+            let text = "${call("msg_1", "a-1", "toolu_a", tool, input)}${detailed("a-2", "toolu_a", r#""done""#, r#"{"filePath":"/a","structuredPatch":[],"answers":{},"status":"completed"}"#)}"
+            assert shown([], text)? == "Claude\n  $tool\n${if lines.is_empty() { "" } else { "    $lines\n" }}  │ done\n"
+        }
+        // The call keeps its own layout when only the details are unexpected.
+        for (tool, input, details) in [
+            ("Bash", r#"{"command":"ls"}"#, r#"{"bashEditDiff":{"files":[{"filePath":"/a"}]}}"#),
+            ("Bash", r#"{"command":"ls"}"#, r#"{"bashEditDiff":{"files":[],"moreFiles":0}}"#),
+            ("Edit", r#"{"file_path":"/a","old_string":"x","new_string":"y"}"#, r#"{"structuredPatch":[{"lines":["-x"]}]}"#),
+            ("Edit", r#"{"file_path":"/a","old_string":"x","new_string":"y"}"#, r#"{"structuredPatch":[]}"#),
+            ("Write", r#"{"file_path":"/a","content":"x"}"#, r#""done""#),
+            ("Read", r#"{"file_path":"/a"}"#, r#"{"file":{"content":"x"}}"#),
+            ("Read", r#"{"file_path":"/a"}"#, r#"{"file":{"content":"x","startLine":18446744073709551615}}"#),
+            ("Agent", r#"{"description":"d","prompt":"p"}"#, r#"{"status":"completed"}"#),
+            ("AskUserQuestion", r#"{"questions":[{"question":"q"}]}"#, "[1]"),
+        ] {
+            let asked = call("msg_1", "a-1", "toolu_a", tool, input)
+            assert shown([], "$asked${detailed("a-2", "toolu_a", r#""done""#, details)}")? == "${shown([], asked)?}  │ done\n"
+        }
+    }
+}
+
+/// A call and result of each tool with its own layout, each in a reply of its own.
+fn every_layout() -> str {
+    let patch = r#"[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":1,"lines":["-a","-b","+c"]}]"#
+    let out = ""
+    for (tool, input, details) in [
+        ("Bash", r#"{"command":"one\ntwo\nthree"}"#, "{\"bashEditDiff\":{\"files\":[{\"filePath\":\"/a\",\"hunks\":$patch}]}}"),
+        ("Edit", r#"{"file_path":"/a","old_string":"a\nb","new_string":"c"}"#, "{\"structuredPatch\":$patch}"),
+        ("Write", r#"{"file_path":"/a","content":"1\n2\n3"}"#, r#"{"filePath":"/a"}"#),
+        ("Read", r#"{"file_path":"/a"}"#, r#"{"file":{"content":"1\n2\n3","startLine":1}}"#),
+        ("Agent", r#"{"description":"Look","prompt":"1\n2\n3"}"#, r#"{"status":"completed","content":[{"text":"1\n2\n3"}]}"#),
+        ("AskUserQuestion", r#"{"questions":[{"question":"1\n2\n3"}]}"#, r#"{"answers":{"1\n2\n3":"4\n5\n6"}}"#),
+    ] {
+        out.push(call("msg_$tool", "a-1", "toolu_$tool", tool, input))
+        out.push(detailed("a-2", "toolu_$tool", r#""1\n2\n3""#, details))
+    }
+    out
+}
+
+test "the limit cuts each part of every layout" {
+    provide { TestHost } {
+        let text = every_layout()
+        assert shown(["--max-lines=1"], text)?.replace("\nClaude\n", "") == r#"Claude
+  $ one
+    … 2 more lines
+  │ 1
+  │ … 2 more lines
+  │
+  │ --- /a
+  │ … 5 more lines
+  Edit  /a
+    @@ -1,2 +1,1 @@
+    … 3 more lines
+  Write  /a
+    1
+    … 2 more lines
+  Read  /a
+  │ 1  1
+  │    … 2 more lines
+  Agent  Look
+    1
+    … 2 more lines
+  │ Finished
+  │
+  │ 1
+  │ … 2 more lines
+  AskUserQuestion
+    1
+    … 2 more lines
+  │ 4
+  │ … 2 more lines
+"#
+        assert shown(["--max-lines=0"], text)?.starts_with("Claude\n  $ … 3 more lines\n  │ … 3 more lines\n")
+        assert !shown(["--no-limit"], text)?.contains("more")
+    }
+}
+
+test "short is one line for the call and one for the result in every layout" {
+    provide { TestHost } {
+        let text = every_layout()
+        assert shown(["--show=tools=short"], text)?.replace("\nClaude\n", "") == r#"Claude
+  $ one two three
+  │ 1 2 3 --- /a +++ /a @@ -1,2 +1,1 @@ -a -b +c
+  Edit  /a
+  Write  /a
+  Read  /a
+  │ 1 2 3
+  Agent  Look
+  │ Finished 1 2 3
+  AskUserQuestion  1 2 3
+  │ 4 5 6
+"#
+    }
+}
+
+test "results in full say what a short call leaves out" {
+    provide { TestHost } {
+        let out = shown(["--show=tool-use=short"], every_layout())?
+        assert out.contains("\n  Edit  /a\n  │ @@ -1,2 +1,1 @@\n  │ -a\n  │ -b\n  │ +c\n")
+        assert out.contains("\n  Write  /a\n  │ 1\n  │ 2\n  │ 3\n")
+    }
+}
+
+test "every layout says that its call failed, and why" {
+    provide { TestHost } {
+        let text = every_layout().replace("\"type\":\"tool_result\"", "\"type\":\"tool_result\",\"is_error\":true")
+        let out = shown([], text)?
+        for heading in ["Bash failed\n  $ one\n    two\n    three\n", "Edit failed  /a\n    -a\n    -b\n    +c\n", "Write failed  /a\n    1\n    2\n    3\n", "Read failed  /a\n", "Agent failed  Look\n    1\n    2\n    3\n", "AskUserQuestion failed\n    1\n    2\n    3\n"] {
+            assert out.contains("Claude\n  $heading  │ 1\n  │ 2\n  │ 3\n")
+        }
+        assert shown(["--show=tools=short"], text)?.contains("\n  Bash failed  $ one two three\n  │ 1 2 3\n")
+    }
+}
+
+test "--no-group prints calls in their layouts, and results as text" {
+    provide { TestHost } {
+        let text = every_layout()
+        let out = shown(["--no-group"], text)?
+        assert out.starts_with("Claude\n  $ one\n    two\n    three\n\nTool result\n  │ 1\n  │ 2\n  │ 3\n\nClaude\n  Edit  /a\n    -a\n    -b\n    +c\n\nTool result\n  │ 1\n")
+        assert out.ends_with("\n\nClaude\n  AskUserQuestion\n    1\n    2\n    3\n\nTool result\n  │ 1\n  │ 2\n  │ 3\n")
+    }
+}
+
+test "control sequences are removed in every layout" {
+    provide { TestHost } {
+        let text = every_layout()
+        let clean = shown([], text)?
+        // Beside every value: a color, a window title, a one-byte control and a backspace.
+        let hostile = text.replace("1\\n2", "1\\u001b[31m\\n\\u001b]0;x\\u00072").replace("/a\"", "/\\u009b31ma\\b\"").replace("one", "\\u001b[2Jone").replace("\"-a\"", "\"-\\u001b[1ma\"").replace("4\\n5", "4\\u001b]8;;http://x\\u001b\\\\\\n5").replace("Look", "Lo\\u001b[0mok")
+        assert hostile != text
+        assert shown([], hostile)? == clean
+        assert shown(["--show=tools=short"], hostile)? == shown(["--show=tools=short"], text)?
+    }
+}
+
+/// An image block that takes up `size` bytes.
+fn image(media_type: str, size: u64) -> str {
+    "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"$media_type\",\"data\":\"${"AAAA".repeat(size / 3)}\"}}"
+}
+
+test "images are a placeholder with their format and size" {
+    provide { TestHost } {
+        let t = "2026-12-20T14:02:00.000Z"
+        let seen = rec("a", t, "\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"look at *this*\"},${image("image/png", 340_200)}]},\"origin\":{\"kind\":\"human\"}")
+        assert shown([], seen)? == "You\n  look at this\n\n  [image: PNG, 340KB]\n"
+        assert shown(["--show=user=short"], seen)? == "You\n  look at *this*\n  [image: PNG, 340KB]\n"
+        assert output_rows([], "[{\"type\":\"text\",\"text\":\"a page\"},${image("image/jpeg", 1_260_000)}]")? == "│ a page\n│ [image: JPEG, 1.3MB]\n"
+        assert output_rows([], "[${image("image/webp", 30)}]")? == "│ [image: WEBP, 30B]\n"
+        assert output_rows([], r#"[{"type":"image","source":{"type":"url","url":"https://x.dev/a.png"}}]"#)? == "│ [image]\n"
+        assert output_rows([], r#"[{"type":"image","source":{"media_type":"image/\u001b]0;x\u0007gif\n"}}]"#)? == "│ [image: GIF]\n"
+        // A layout made from the result's details would leave it out.
+        let ask = call("msg_1", "a-1", "toolu_a", "AskUserQuestion", r#"{"questions":[{"question":"Which?"}]}"#)
+        assert shown([], "$ask${detailed("a-2", "toolu_a", "[${image("image/png", 30)}]", r#"{"answers":{"Which?":"This"}}"#)}")? == "Claude\n  AskUserQuestion\n    Which?\n  │ [image: PNG, 30B]\n"
+    }
+}
+
+test "with no files and no pipe, points to --help" {
+    provide { TestHost } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let r = ran([])?
+        assert r.code == 2
+        assert r.out == ""
+        assert r.err == "ccrender: no input: name a transcript file, or pipe in ccgrep's results; see ccrender --help\n"
+    }
+}
+
+test "input that isn't JSONL exits 2 and suggests ccgrep --json" {
+    provide { TestHost } {
+        std.sys.Stdio.Capture.feed_text("$S1  ~/src/app  2026-12-20 14:02  user\nfix it\n")
+        let r = ran([])?
+        assert r.code == 2
+        assert r.out == ""
+        assert r.err == "ccrender: line 1 of standard input isn't a JSON record, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json\n"
+        std.sys.write_text("/notes.txt", "${exchange()}\nplain words")?
+        let file = ran(["/notes.txt"])?
+        assert file.code == 2
+        assert file.out == ""
+        assert file.err.starts_with("ccrender: line 4 of /notes.txt isn't a JSON record, ")
+        for line in ["[1, 2]", "{like: json}", "{\"type\":\"user\"} and more\n{}"] {
+            std.sys.write_text("/other.txt", line)?
+            assert ran(["/other.txt"])?.code == 2
+        }
+    }
+}
+
+test "a half-written last line is skipped without a message" {
+    provide { TestHost } {
+        let whole = human(M1, "2026-12-20T14:02:00.000Z", "one")
+        for cut in [1u64, 20, 120, whole.len() - 2] {
+            std.sys.write_text("/s.jsonl", "$whole${whole[..cut]}")?
+            // Every file can still be being written, not only the last.
+            let r = ran(["--fields=none", "--width=60", "/s.jsonl", "/s.jsonl"])?
+            assert r.err == ""
+            assert r.code == 0
+            assert r.out.ends_with(" ━━━━━━━━━━━━━━\n\nYou\n  one\n\nYou\n  one\n")
+        }
+    }
+}
+
+test "an unreadable file is reported and exits 2, with the others still printed" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let r = ran(["--width", "60", "/gone.jsonl", "/s.jsonl"])?
+        assert r.err == "ccrender: can't read /gone.jsonl\n"
+        assert r.out == EXCHANGE
+        assert r.code == 2
+    }
+}
+
+test "mistakes in the options are worded as ccgrep words them" {
+    provide { TestHost } {
+        let flag = ran(["-v"])?
+        assert flag.code == 2
+        assert flag.out == ""
+        assert flag.err == "ccrender: unsupported option '-v'; see ccrender --help\n"
+        assert ran(["--width"])?.err == "ccrender: option '--width' needs a value\n"
+        assert ran(["--width", "wide"])?.err == "ccrender: option '--width' needs a number, not 'wide'\n"
+        assert ran(["--width=0"])?.err == "ccrender: option '--width' needs a number from 1 to 10000\n"
+        assert ran(["--width=10000000000"])?.err == "ccrender: option '--width' needs a number from 1 to 10000\n"
+        assert ran(["--max-lines", "few"])?.err == "ccrender: option '--max-lines' needs a number, not 'few'\n"
+        assert ran(["--help=me"])?.err == "ccrender: option '--help' takes no value\n"
+        assert ran(["--color", "red"])?.err == "ccrender: unknown color setting 'red': use auto, always or never\n"
+        assert ran(["--fields", "id,cost"])?.err == "ccrender: unknown field 'cost': use time, id, model and context, or none\n"
+        assert ran(["--show", "tool"])?.err == "ccrender: unknown type 'tool': use user, assistant, thinking, tool-use, tool-result, system, meta, tools or all\n"
+        assert ran(["--show", "user,"])?.err == "ccrender: unknown type '': use user, assistant, thinking, tool-use, tool-result, system, meta, tools or all\n"
+        assert ran(["--show", "tools=brief"])?.err == "ccrender: unknown setting 'brief' for tools: use full, short or off\n"
+        assert ran(["--show", "tools=brief"])?.code == 2
+        std.sys.write_text("-s.jsonl", exchange())?
+        assert ran(["--width", "60", "--", "-s.jsonl"])?.out == EXCHANGE
+    }
+}
+
+test "--fields chooses the details beside each name" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        assert ran(["--fields", "id", "/s.jsonl"])?.out.contains("\nYou  3f9a1c2e\n")
+        assert ran(["--fields", "id", "/s.jsonl"])?.out.contains("\nClaude  b01d77aa\n")
+        assert ran(["--fields", "context,time", "/s.jsonl"])?.out.contains("\nClaude  14:03  212k tokens\n")
+        assert ran(["--fields", "model", "/s.jsonl"])?.out.contains("\nYou\n")
+        assert ran(["--fields", "model", "/s.jsonl"])?.out.contains("\nClaude  opus-5-6\n")
+        assert ran(["--fields", "none", "/s.jsonl"])?.out.contains("\nClaude\n")
+    }
+}
+
+test "context sizes are rounded" {
+    provide { TestHost } {
+        for (tokens, shown) in [("850", "850 tokens"), ("1500", "2k tokens"), ("999499", "999k tokens"), ("999500", "1.0M tokens"), ("1249999", "1.2M tokens")] {
+            let line = said("msg_1", M2, "2026-12-20T14:03:00.000Z", "hi").replace("\"input_tokens\":2000,", "\"input_tokens\":$tokens,").replace(":10000,", ":0,").replace(":200400,", ":null,")
+            assert piped(line)?.contains("  opus-5-6  $shown\n")
+        }
+    }
+}
+
+test "a subagent's user text is a prompt, and made-up replies have no model or context" {
+    provide { TestHost } {
+        let text = human(M1, "2026-12-20T14:02:00.000Z", "look into it").replace("\"isSidechain\":false", "\"isSidechain\":true")
+        text.push(said("msg_1", M2, "2026-12-20T14:03:00.000Z", "Request failed").replace("claude-opus-5-6", "<synthetic>"))
+        assert piped(text)? == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+Prompt  14:02  3f9a1c2e
+  look into it
+
+Claude  14:03  b01d77aa
+  Request failed
+"#
+    }
+}
+
+test "name lines and title bars that don't fit stack their parts" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        // The title is 45 columns wide, and the reply's name line 46.
+        assert ran(["--width", "45", "/s.jsonl"])?.out == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111
+
+You  14:02  3f9a1c2e
+  fix the "parser"
+
+  please
+
+Claude
+14:03 · b01d77aa
+opus-5-6 · 212k tokens
+  The parser drops the last line.
+"#
+        assert ran(["--width", "44", "/s.jsonl"])?.out.starts_with("━━ ~/src/app ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n20 Dec 2026 · session 11111111\n\nYou  14:02  3f9a1c2e\n")
+        assert ran(["--width", "46", "/s.jsonl"])?.out.contains("\nClaude  14:03  b01d77aa  opus-5-6  212k tokens\n")
+        assert ran(["--width", "14", "/s.jsonl"])?.out == r#"━━ ~/src/app ━
+20 Dec 2026
+session 11111111
+
+You
+14:02
+3f9a1c2e
+  fix the
+  "parser"
+
+  please
+
+Claude
+14:03
+b01d77aa
+opus-5-6
+212k tokens
+  The parser
+  drops the
+  last line.
+"#
+    }
+}
+
+/// The rows a message's text is printed as.
+fn text_rows(width: str, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(human(M1, "2026-12-20T14:02:00.000Z", text))
+    let out = ran(["--fields=none", "--width", width.clone()])?.out
+    out[(out.find("You\n") ?? 0) + 4..].clone()
+}
+
+test "text wraps at spaces, measured in columns" {
+    provide { TestHost } {
+        assert text_rows("12", "one two  three four")? == "  one two\n  three four\n"
+        assert text_rows("12", "a\\n    indented text stays")? == "  a\n      indented\n  text stays\n"
+        assert text_rows("12", "caf\u{e9} cr\u{e8}me na\u{ef}ve")? == "  caf\u{e9} cr\u{e8}me\n  na\u{ef}ve\n"
+        // Six characters of two columns each, with no spaces to break at.
+        assert text_rows("12", "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\u{597d}")? == "  \u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\n  \u{597d}\n"
+        assert text_rows("12", "a\\tb\\n\\tc")? == "  a   b\n      c\n"
+        assert text_rows("1", "a b")? == "  a\n  b\n"
+    }
+}
+
+test "a word longer than the width stays whole, so a link can be copied" {
+    provide { TestHost } {
+        assert text_rows("20", "see https://example.com/a/long/path for more")? == "  see\n  https://example.com/a/long/path\n  for more\n"
+    }
+}
+
+/// [[text_rows]], in color.
+fn colored_rows(width: str, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(human(M1, "2026-12-20T14:02:00.000Z", text))
+    let out = ran(["--fields=none", "--color=always", "--width", width.clone()])?.out
+    let name = "\x1b[1;36mYou\x1b[0m\n"
+    out[(out.find(name) ?? 0) + name.len()..].clone()
+}
+
+test "headings, emphasis and inline code are styled, and keep the marks that matter without color" {
+    provide { TestHost } {
+        let text = r#"# Big *plan*\n## Next\n### Then\nUse **bold**, *italic*, ***both***, ~~gone~~ and `a  b`."#
+        assert colored_rows("60", text)? == "  \x1b[1;4mBig \x1b[0m\x1b[1;3;4mplan\x1b[0m\n\n  \x1b[1;4mNext\x1b[0m\n\n  \x1b[1mThen\x1b[0m\n\n  Use \x1b[1mbold\x1b[0m, \x1b[3mitalic\x1b[0m, \x1b[1;3mboth\x1b[0m, \x1b[2;9mgone\x1b[0m and \x1b[36ma  b\x1b[0m.\n"
+        assert text_rows("60", text)? == r#"  # Big plan
+
+  ## Next
+
+  ### Then
+
+  Use bold, italic, both, ~~gone~~ and `a  b`.
+"#
+    }
+}
+
+test "line breaks and indentation stay as they were written" {
+    provide { TestHost } {
+        assert text_rows("60", r#"def f():\n    return *1*\n\n> a\n>   b\nc"#)? == "  def f():\n      return 1\n\n  ▎ a\n  ▎   b\n  ▎ c\n"
+    }
+}
+
+test "a link's address follows its text" {
+    provide { TestHost } {
+        let text = r#"See [the *docs*](https://x.dev/a) or <https://x.dev>, [https://x.dev/b](https://x.dev/b), <jo@x.dev>, [me](mailto:me@x.dev), [me@x.dev](mailto:me@x.dev), ![a cat](cat.png), [none]()."#
+        assert text_rows("400", text)? == "  See the docs (https://x.dev/a) or https://x.dev, https://x.dev/b, jo@x.dev, me (mailto:me@x.dev), me@x.dev, [image: a cat] (cat.png), none.\n"
+        assert colored_rows("60", "[a](/b) https://x.dev")? == "  \x1b[4ma\x1b[0m\x1b[2m (/b)\x1b[0m \x1b[4mhttps://x.dev\x1b[0m\n"
+        assert text_rows("60", r#"see [a](\n    https://x.dev)"#)? == "  see a (https://x.dev)\n"
+        // The address is measured with the rest, and never split.
+        assert text_rows("16", "go to [this page](https://x.dev/long/path)")? == "  go to this\n  page\n  (https://x.dev/long/path)\n"
+    }
+}
+
+test "a link defined on a line of its own keeps that line" {
+    provide { TestHost } {
+        // The parser takes this for a link's address, though nothing links to it.
+        assert text_rows("60", "[ERROR]: timeout")? == "  [ERROR]: timeout\n"
+        assert text_rows("60", r#"See [it][1].\n\n- [b]: /b\n- c\n\n[1]: https://x.dev"#)? == "  See it (https://x.dev).\n\n  - [b]: /b\n  - c\n\n  [1]: https://x.dev\n"
+        assert text_rows("60", r#"[ERROR]: timeout\nretrying"#)? == "  [ERROR]: timeout\n\n  retrying\n"
+        assert text_rows("60", r#"> [ERROR]:\n> timeout\n> retrying\n\n[1]:\n  https://x.dev"#)? == "  ▎ [ERROR]:\n  ▎ timeout\n  ▎\n  ▎ retrying\n\n  [1]:\n  https://x.dev\n"
+    }
+}
+
+test "lists keep their numbers, nesting and checkboxes, with wrapped rows under the text" {
+    provide { TestHost } {
+        let text = r#"Steps:\n\n9. nine is a long one\n10. ten\n    - [x] done and dusted\n    - [ ] to do\n\nAfter\n\n* loose\n\n  more\n\n* -\n* - deep"#
+        assert text_rows("22", text)? == r#"  Steps:
+
+  9. nine is a long
+     one
+  10. ten
+      - [x] done and
+            dusted
+      - [ ] to do
+
+  After
+
+  - loose
+
+    more
+
+  - -
+
+  - - deep
+"#
+        // Numbers are the writer's, since they may answer someone else's list.
+        assert text_rows("60", r#"1) yes\n3) no\n7) maybe"#)? == "  1) yes\n  3) no\n  7) maybe\n"
+        // Indentation stops at half the width, and the text goes on.
+        assert text_rows("12", r#"- a\n  - b\n    - c\n      - d d d d"#)? == "  - a\n    - b\n     - c\n     - d d d\n       d\n"
+    }
+}
+
+test "quotes have a bar beside every row, and are dim in color" {
+    provide { TestHost } {
+        assert text_rows("16", r#"Said:\n> one two three\n>\n> > *four*\n> > ```\n> > a\n> >\n> > b\n> > ```\n\n> five\n\nend"#)? == r#"  Said:
+
+  ▎ one two
+  ▎ three
+  ▎
+  ▎ ▎ four
+  ▎ ▎
+  ▎ ▎   a
+  ▎ ▎
+  ▎ ▎   b
+
+  ▎ five
+
+  end
+"#
+        assert text_rows("60", r#"> 1. a\n>\n>    b\n> 2. c\n\n- > d\n  > e\n\n  f"#)? == r#"  ▎ 1. a
+  ▎
+  ▎    b
+  ▎
+  ▎ 2. c
+
+  - ▎ d
+    ▎ e
+
+    f
+"#
+        // Indentation stops at half the width, so a third bar has no room.
+        assert text_rows("12", r#"> > > a\n> > > - b\n> > >   c"#)? == "  ▎ ▎ a\n  ▎ ▎\n  ▎ ▎- b\n  ▎ ▎  c\n"
+        assert text_rows("60", r#">\n\n- >\n\n  a"#)? == "  ▎\n\n  - ▎\n\n    a\n"
+        assert colored_rows("60", "> a *b* `c`")? == "  \x1b[2m▎\x1b[0m \x1b[2ma \x1b[0m\x1b[2;3mb\x1b[0m\x1b[2m \x1b[0m\x1b[2;36mc\x1b[0m\n"
+    }
+}
+
+test "a rule is a line across the text" {
+    provide { TestHost } {
+        assert text_rows("12", r#"a\n\n---\n\nb"#)? == "  a\n\n  ──────────\n\n  b\n"
+    }
+}
+
+test "HTML is shown as it was written" {
+    provide { TestHost } {
+        assert text_rows("60", r#"<div>\n  <b>x</b>\n</div>\n\na <br> b"#)? == "  <div>\n    <b>x</b>\n  </div>\n\n  a <br> b\n"
+    }
+}
+
+test "code keeps its lines and spacing, however long, under its language" {
+    provide { TestHost } {
+        let text = r#"Run:\n```sh\nls  -l   /a/long/path\n\n\tgo\n```\n1. x\n   ```\n   y\n   ```"#
+        assert text_rows("12", text)? == "  Run:\n\n  sh\n    ls  -l   /a/long/path\n\n        go\n\n  1. x\n       y\n"
+        // Tabs count from the start of the code, not of the line it's on.
+        assert text_rows("60", r#"1. a\n   ```\n   \tb\n   \t\tc\n   ```\n\n> ```\n> \td\n> ```"#)? == "  1. a\n           b\n               c\n\n  ▎       d\n"
+        // Text after an opening fence isn't lost.
+        assert text_rows("60", r#"```error: it broke\nhere```"#)? == "  error: it broke\n    here```\n"
+    }
+}
+
+test "code is highlighted if its language is known" {
+    provide { TestHost } {
+        let shown = colored_rows("60", r#"```ts\nconst a = \"b\" // c\n```"#)?
+        assert shown == "  \x1b[2mts\x1b[0m\n    \x1b[35mconst\x1b[0m a = \x1b[32m\"b\"\x1b[0m \x1b[2m// c\x1b[0m\n"
+        assert colored_rows("60", r#"```diff\n-a\n+b\n```"#)? == "  \x1b[2mdiff\x1b[0m\n    \x1b[31m-a\x1b[0m\n    \x1b[32m+b\x1b[0m\n"
+        assert colored_rows("60", r#"```toml\nconst = \"b\"\n```"#)? == "  \x1b[2mtoml\x1b[0m\n    const = \"b\"\n"
+        assert colored_rows("60", r#"```\nconst a = \"b\"\n```"#)? == "    const a = \"b\"\n"
+        assert colored_rows("60", r#"```rust,ignore\nfn\n```"#)? == "  \x1b[2mrust,ignore\x1b[0m\n    \x1b[35mfn\x1b[0m\n"
+    }
+}
+
+test "a table is lined up, with wrapped cells if it's too wide" {
+    provide { TestHost } {
+        let text = r#"Here:\n| Name | Count | Notes |\n|:--|--:|:-:|\n| `a\\|b` | 5 | \u4f60\u597d |\n| **bold** | 1000 | mid | extra |\n| short |"#
+        assert text_rows("60", text)? == r#"  Here:
+
+  Name   Count  Notes
+  ─────  ─────  ─────  ─────
+  `a|b`      5  你好
+  bold    1000   mid   extra
+  short
+"#
+        assert colored_rows("60", r#"| a |\n|--|\n| *b* |"#)? == "  \x1b[1ma\x1b[0m\n  \x1b[2m─\x1b[0m\n  \x1b[3mb\x1b[0m\n"
+        assert text_rows("26", r#"| Key | Meaning |\n|--|--|\n| one | the very first of them |\n| two | next |"#)? == r#"  Key  Meaning
+  ───  ───────────────────
+  one  the very first of
+       them
+
+  two  next
+"#
+    }
+}
+
+test "a table too wide even for wrapped cells is a list of its rows" {
+    provide { TestHost } {
+        let text = r#"| Option | Where |  |\n|--|--|--|\n| `--width` | https://x.dev/a/long/path | x |\n| b | | y |"#
+        assert text_rows("24", text)? == r#"  Option: `--width`
+  Where:
+  https://x.dev/a/long/path
+  x
+
+  Option: b
+  y
+"#
+        assert text_rows("8", r#"| Option | Where |\n|--|--|"#)? == "  Option\n  Where\n"
+    }
+}
+
+test "control sequences written as entities, in links or beside code are removed too" {
+    provide { TestHost } {
+        // &#27; is an escape and &#155; its one-byte form.
+        assert text_rows("60", "a&#27;[31mb&#155;c&#7;d&#10;e")? == "  a[31mbcd e\n"
+        assert text_rows("60", "[a](http://x&#27;&#155;y) ![b](z&#27;)")? == "  a (http://xy) [image: b] (z)\n"
+        assert text_rows("60", r#"| &#27;a |\n|--|\n| &#155;b |"#)? == "  a\n  ─\n  b\n"
+        let shown = colored_rows("60", r#"```t\u001b[31ms&#27;\na\u001b[2Jb\u009b31mc&#27;\n```"#)?
+        assert shown == "  \x1b[2mts&#27;\x1b[0m\n    abc&#27;\n"
+    }
+}
+
+/// How wide the title bar is, which fills the line.
+fn bar_width(args: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let out = ran(args)?.out
+    out[..out.find("\n") ?? 0].str_width()
+}
+
+/// No stream leads to a terminal.
+layer Detached: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } { () }
+}
+
+test "the width is --width, or COLUMNS, or the terminal's, the last two up to 100" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        assert bar_width(["/s.jsonl"])? == 50
+        std.sys.Env.Test.set("COLUMNS", "70")
+        assert bar_width(["/s.jsonl"])? == 70
+        std.sys.Env.Test.set("COLUMNS", "240")
+        assert bar_width(["/s.jsonl"])? == 100
+        assert bar_width(["--width", "120", "/s.jsonl"])? == 120
+        for unusable in ["", "0", "wide"] {
+            std.sys.Env.Test.set("COLUMNS", unusable)
+            assert bar_width(["/s.jsonl"])? == 50
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, Detached } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        assert bar_width(["/s.jsonl"])? == 80
+    }
+}
+
+test "color comes from the terminal's palette, and only a terminal gets it by default" {
+    provide { TestHost } {
+        std.sys.write_text("/s.jsonl", exchange())?
+        let colored = "\x1b[1m━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━\x1b[0m\n\n\x1b[1;36mYou\x1b[0m\x1b[2m  14:02  3f9a1c2e\x1b[0m\n  fix the \"parser\"\n\n  please\n\n\x1b[1;35mClaude\x1b[0m\x1b[2m  14:03  b01d77aa  opus-5-6  212k tokens\x1b[0m\n  The parser drops the last line.\n"
+        assert ran(["--width", "60", "--color", "always", "/s.jsonl"])?.out == colored
+        std.sys.Stdio.Capture.set_tty(true)
+        assert ran(["--width", "60", "/s.jsonl"])?.out == colored
+        assert ran(["--width", "60", "--color=never", "/s.jsonl"])?.out == EXCHANGE
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert ran(["--width", "60", "/s.jsonl"])?.out == EXCHANGE
+        assert ran(["--width", "60", "--color=always", "/s.jsonl"])?.out == colored
+        assert ran(["--width", "60", "--color=always", "--fields=none", "/s.jsonl"])?.out.contains("\n\x1b[1;36mYou\x1b[0m\n  fix")
+    }
+}
+
+test "control sequences in a transcript never reach the output" {
+    provide { TestHost } {
+        // Colors, a window title, a screen clear, a one-byte control and a link, in turn.
+        assert text_rows("60", r#"a\u001b[31mb\u001b]0;title\u0007c\u001b[2Jd\u009b31me\u001b]8;;http://x\u001b\\f"#)? == "  abcdef\n"
+        assert text_rows("60", r#"safe\b\b\b\brm\r\nnext\u0000\u007f line"#)? == "  saferm\n  next line\n"
+        // One left open takes only its own line with it.
+        assert text_rows("60", r#"\u001b[0m\n\nstart \u001b]0;never closed\nstill here\n\u001b["#)? == "  start\n  still here\n"
+        let hostile = r#"\u001b]0;x\u0007"#
+        let text = said("msg_1", "$hostile$M2", "${hostile}not a time", "hi")
+        text = text.replace("claude-opus", "claude-${hostile}opus").replace("/home/jo", "$hostile/home/jo\\n").replace(S1, "$hostile$S1")
+        assert piped(text)? == r#"━━ /home/jo /src/app · not a time · session 11111111 ━━━━━━━
+
+Claude  not a time  b01d77aa  opus-5-6  212k tokens
+  hi
+"#
+    }
+}
+
+test "--help describes every option and fits one screen" {
+    provide { TestHost } {
+        let r = ran(["--help"])?
+        assert r.code == 0
+        assert r.err == ""
+        assert r.out.starts_with("Usage: ccrender [OPTIONS] [FILE...]\n")
+        for option in ["--show LIST", "--max-lines N", "--no-limit", "--no-group", "--fields LIST", "--width N", "--color WHEN", "-f FORMAT", "-o FILE", "--css FILE"] { assert r.out.contains("\n  $option ") }
+        assert r.out.lines().len() <= 60
+    }
+}

@@ -2,7 +2,11 @@ Package {
     name: "ccgrep"
     version: "0.1.0"
     entry: "ccgrep.main"
-    deps: [Dep { name: "regex", source: .Blood }]
+    deps: [
+        Dep { name: "options", source: .Path { path: "../options" } }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "transcript", source: .Path { path: "../transcript" } }
+    ]
     ffi: Ffi {
         symbols: ["ccgrep_stdout_reader"]
         common: Link { c_sources: ["reader.c"] }

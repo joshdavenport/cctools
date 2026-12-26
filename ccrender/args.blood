@@ -1,0 +1,131 @@
+namespace ccrender
+
+/// The command line as given.
+pub struct Options {
+    help: bool = false,
+    files: Vec<str> = [],
+    /// Changes to what is shown by default.
+    show: Show = Show {},
+    /// How many lines of a tool's input or output to print, counted after any wrapping. An HTML page
+    /// has them all, and collapses what's longer.
+    limit: Option<u64> = .Some(DEFAULT_LIMIT),
+    group: bool = true,
+    fields: Fields = Fields {},
+    width: Option<u64> = .None,
+    color: Color = .Auto,
+    format: Format = .Terminal,
+    /// The file to write to, in place of standard output.
+    output: Option<str> = .None,
+    /// A file of styles to add to an HTML page.
+    css: Option<str> = .None,
+}
+
+pub const DEFAULT_LIMIT: u64 = 20
+
+@derive(Copy, Eq)
+pub enum Format { Terminal, Markdown, Html }
+
+/// Which details a message's name line shows.
+@derive(Copy)
+pub struct Fields { time: bool = true, id: bool = true, model: bool = true, context: bool = true }
+
+@derive(Copy, Eq)
+pub enum Color { Auto, Always, Never }
+
+@derive(Copy, Eq)
+priv enum Opt { Show, MaxLines, NoLimit, NoGroup, Fields, Width, Color, Format, Output, Css, Help }
+
+priv const FLAGS: [options.Flag<Opt>; 11] = [
+    options.Flag { opt: .Show, long: "show", takes_value: true },
+    options.Flag { opt: .MaxLines, long: "max-lines", takes_value: true },
+    options.Flag { opt: .NoLimit, long: "no-limit" },
+    options.Flag { opt: .NoGroup, long: "no-group" },
+    options.Flag { opt: .Fields, long: "fields", takes_value: true },
+    options.Flag { opt: .Width, long: "width", takes_value: true },
+    options.Flag { opt: .Color, long: "color", takes_value: true },
+    // These two have no long form.
+    options.Flag { opt: .Format, short: "f", long: "", takes_value: true },
+    options.Flag { opt: .Output, short: "o", long: "", takes_value: true },
+    options.Flag { opt: .Css, long: "css", takes_value: true },
+    options.Flag { opt: .Help, long: "help" },
+]
+
+pub fn parse_args(args: Vec<str>) -> Options fails { options.Usage } {
+    let o = Options {}
+    let format: Option<Format> = .None
+    let reader = options.Reader.new("ccrender", args)
+    while reader.next(FLAGS)? is .Some(given) {
+        match given.opt {
+            .Show => o.show.change(parse_show(given.value)?),
+            .MaxLines => o.limit = .Some(options.parse_count(given.value, given.shown)?),
+            .NoLimit => o.limit = .None,
+            .NoGroup => o.group = false,
+            .Fields => o.fields = parse_fields(given.value)?,
+            .Width => o.width = .Some(parse_width(given.value, given.shown)?),
+            .Color => o.color = parse_color(given.value)?,
+            .Format => format = .Some(parse_format(given.value)?),
+            .Output => o.output = .Some(given.value.clone()),
+            .Css => o.css = .Some(given.value.clone()),
+            .Help => o.help = true,
+        }
+    }
+    if format is .Some(chosen) {
+        o.format = chosen
+    } else if o.output is .Some(path) {
+        o.format = format_of(path)?
+    }
+    if o.css.is_some() && o.format != .Html { fail options.Usage { message: "option '--css' works only with -f html" } }
+    o.files = reader.positional.clone()
+    o
+}
+
+priv const MAX_WIDTH: u64 = 10_000
+
+priv fn parse_width(value: str, shown: str) -> u64 fails { options.Usage } {
+    let width = options.parse_count(value, shown)?
+    // The title bar fills the width, so there has to be a limit.
+    if width == 0 || width > MAX_WIDTH { fail options.Usage { message: "option '$shown' needs a number from 1 to $MAX_WIDTH" } }
+    width
+}
+
+priv fn parse_color(value: str) -> Color fails { options.Usage } {
+    if value == "auto" { return .Auto }
+    if value == "always" { return .Always }
+    if value == "never" { return .Never }
+    fail options.Usage { message: "unknown color setting '$value': use auto, always or never" }
+}
+
+priv fn parse_format(value: str) -> Format fails { options.Usage } {
+    if value == "terminal" { return .Terminal }
+    if value == "md" { return .Markdown }
+    if value == "html" { return .Html }
+    fail options.Usage { message: "unknown format '$value': use terminal, md or html" }
+}
+
+/// The format that a file's extension stands for.
+priv fn format_of(path: str) -> Format fails { options.Usage } {
+    let extension = std.path.extension(path) ?? ""
+    if extension == "md" || extension == "html" { return parse_format(extension)? }
+    fail options.Usage { message: "can't tell the format of $path from its name: end it in .md or .html, or choose a format with -f" }
+}
+
+/// A comma list of field names, or `none`.
+priv fn parse_fields(list: str) -> Fields fails { options.Usage } {
+    let fields = Fields { time: false, id: false, model: false, context: false }
+    if list.trim() == "none" { return fields }
+    for raw in list.split(",") {
+        let name = raw.trim()
+        if name == "time" {
+            fields.time = true
+        } else if name == "id" {
+            fields.id = true
+        } else if name == "model" {
+            fields.model = true
+        } else if name == "context" {
+            fields.context = true
+        } else {
+            fail options.Usage { message: "unknown field '$name': use time, id, model and context, or none" }
+        }
+    }
+    fields
+}

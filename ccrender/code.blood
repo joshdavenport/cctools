@@ -1,0 +1,114 @@
+namespace ccrender
+
+/// Adds a block of code as it was written, indented, under its language. `info` is the text after
+/// the opening fence, which starts with the language. Code in a language `syntax` doesn't know is
+/// plain.
+pub fn write_code(mut page: Page, info: str, code: str, base: Style) {
+    if !info.is_empty() { page.text(Styled.of(info, DIM)) }
+    page.enter("  ", true)
+    let lines = highlight(untabbed(code), language(info), base)
+    if page.splits {
+        page.text(lines)
+    } else {
+        let start = 0
+        for line in lines.text.lines() {
+            let row = Styled {}
+            row.push_part(lines, start, start + line.len())
+            page.row(row)
+            start += line.len() + 1
+        }
+    }
+    page.leave()
+}
+
+/// What stands before a shell command.
+pub const PROMPT: str = "$ "
+
+/// What stands before the rows of an excerpt.
+@derive(Copy, Eq)
+pub enum Gutter {
+    None,
+    /// The `$` of a shell, before the first.
+    Prompt,
+    /// The number of each line, given that of the first.
+    Numbers(u64),
+}
+
+/// Adds the start of a text, wrapped to the page. If that takes more than `limit` rows, a count of
+/// the others follows. Rows are counted, not lines, as one line can be long enough to fill the screen.
+pub fn write_excerpt(mut page: Page, text: str, language: str, gutter: Gutter, limit: Option<u64>) {
+    let whole = untabbed(text)
+    let number = if gutter is .Numbers(first) { first } else { 0 }
+    let digits = "${number + whole.lines().len() - 1}".len()
+    let indent = match gutter { .None => 0, .Prompt => 2, .Numbers(_) => digits + 2 }
+    let rows = wrap_all(whole, if page.room() > indent { page.room() - indent } else { 1 })
+    let kept = std.num.min(limit ?? rows.len(), rows.len())
+    // Only what's shown is highlighted, up to the end of its last line.
+    let end = if kept == 0 { 0 } else { std.bytes.find_byte(whole, rows[kept - 1].end, whole.len(), '\n') }
+    let lines = highlight(whole[..end].clone(), language, PLAIN)
+    let seen = 0
+    for i in 0..kept {
+        // The rest of a wrapped line has no newline before it.
+        let starts_line = i == 0 || whole[seen..rows[i].start].contains("\n")
+        if starts_line && i > 0 { number += 1 }
+        seen = rows[i].end
+        let row = match gutter {
+            .None => Styled {},
+            .Prompt => Styled.of(if i == 0 { PROMPT } else { "  " }, TOOL),
+            .Numbers(_) => Styled.of(if starts_line { "${" ".repeat(digits - "$number".len())}$number" } else { " ".repeat(digits) }, DIM),
+        }
+        if gutter is .Numbers(_) && rows[i].end > rows[i].start { row.push("  ", DIM) }
+        row.push_part(lines, rows[i].start, rows[i].end)
+        page.row(row)
+    }
+    let hidden = rows.len() - kept
+    if hidden > 0 {
+        let row = Styled.of(if gutter == .Prompt && kept == 0 { PROMPT } else { " ".repeat(indent) }, TOOL)
+        row.append(more(hidden))
+        page.row(row)
+    }
+}
+
+/// Code in colors, if `syntax` knows its language. Its tabs have to be expanded already.
+priv fn highlight(code: str, language: str, base: Style) -> Styled {
+    let out = Styled {}
+    each_tone(code, language) { text, tone => out.push(text, tone_style(tone, base)) }
+    out
+}
+
+/// Gives `code` in pieces, with what each is in its language. All of it is plain if `syntax` doesn't
+/// know that.
+pub fn each_tone(code: str, language: str, emit: (str, syntax.Tone) -> ()) {
+    if language.is_empty() {
+        emit(code, .Plain)
+        return
+    }
+    let lexer = syntax.start(language)
+    let spans: Vec<syntax.Span> = []
+    let lines = code.lines()
+    for i in 0..lines.len() {
+        if i > 0 { emit("\n", .Plain) }
+        syntax.lex_line(mut lexer, lines[i], mut spans)
+        for s in spans { emit(lines[i][s.start..s.end].clone(), s.tone) }
+    }
+}
+
+/// The first word, as in `rust,ignore` or `js title="a.js"`.
+pub fn language(info: str) -> str {
+    let end = 0
+    while end < info.len() && info.byte(end) != ' ' && info.byte(end) != ',' && info.byte(end) != '{' { end += 1 }
+    info[..end].clone()
+}
+
+priv fn tone_style(tone: syntax.Tone, base: Style) -> Style {
+    match tone {
+        .Keyword => Style { hue: .Magenta, ..base },
+        .StringLit | .Addition => Style { hue: .Green, ..base },
+        .Deletion => Style { hue: .Red, ..base },
+        .Number | .Constant => Style { hue: .Yellow, ..base },
+        .Type | .Info => Style { hue: .Cyan, ..base },
+        .Function => Style { hue: .Blue, ..base },
+        .Comment => Style { dim: true, ..base },
+        .Plain | .Space | .Property | .Parameter | .Variable | .Operator | .Punctuation => base,
+    }
+}

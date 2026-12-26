@@ -1,0 +1,118 @@
+namespace ccrender
+
+/// Where a row of wrapped text starts and ends in it.
+@derive(Copy)
+pub struct Row { start: u64, end: u64 }
+
+/// The rows `text` takes up when wrapped to `width` columns, without the spaces they break at.
+/// It breaks at spaces, and beside wide characters such as Chinese ones, which are written
+/// without spaces. A longer word, such as a link, keeps a row to itself, so it can be copied.
+pub fn wrap(text: str, width: u64) -> Vec<Row> { wrap_lines(text, width, false) }
+
+/// [[wrap]], but a word longer than the width is split, so that no row is wider than it.
+pub fn wrap_all(text: str, width: u64) -> Vec<Row> { wrap_lines(text, width, true) }
+
+priv fn wrap_lines(text: str, width: u64, split_words: bool) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let start = 0
+    loop {
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        wrap_line(mut rows, text, start, end, width, split_words)
+        if end == text.len() { break }
+        start = end + 1
+    }
+    rows
+}
+
+priv fn wrap_line(mut rows: Vec<Row>, text: str, start: u64, end: u64, width: u64, split_words: bool) {
+    let from = start
+    // The last place the row can end, and where the next would start. None yet if equal to `from`.
+    let cut = from
+    let resume = from
+    let used = 0
+    let at = from
+    let after_space = true
+    let after_wide = false
+    // Indentation isn't a place to break.
+    let indented = true
+    while at < end {
+        let c = text.cluster_at(at)
+        let is_space = text.byte(at) == ' '
+        if is_space {
+            if !indented {
+                if !after_space { cut = at }
+                resume = c.end
+            }
+        } else {
+            let is_wide = c.width > 1
+            if (is_wide || after_wide) && !after_space && at > from {
+                cut = at
+                resume = at
+            }
+            if used + c.width > width && cut > from {
+                rows.push(Row { start: from, end: cut })
+                from = resume
+                cut = from
+                used = text.str_width_range(from, at)
+            }
+            if split_words && used + c.width > width && at > from {
+                // Only indentation is left out: it can be wider than the row by itself.
+                if !indented { rows.push(Row { start: from, end: at }) }
+                from = at
+                cut = from
+                resume = from
+                used = 0
+            }
+            indented = false
+            after_wide = is_wide
+        }
+        after_space = is_space
+        used += c.width
+        at = c.end
+    }
+    rows.push(Row { start: from, end: from + text[from..end].trim_end().len() })
+}
+
+/// Where to cut `line` to fit in `width` columns, with one left for a `…`; its end if it all fits.
+pub fn fitting(line: str, width: u64) -> u64 {
+    let cut = 0
+    let used = 0
+    let at = 0
+    while at < line.len() {
+        let c = line.cluster_at(at)
+        used += c.width
+        if used > width { return cut }
+        at = c.end
+        if used < width { cut = at }
+    }
+    line.len()
+}
+
+/// The columns the widest row takes up.
+pub fn widest(text: str, rows: [Row]) -> u64 {
+    let most = 0
+    for r in rows { most = std.num.max(most, text.str_width_range(r.start, r.end)) }
+    most
+}
+
+/// Tabs as spaces, to the next multiple of 4 columns: a terminal's own tab stops ignore indentation.
+pub fn expand_tabs(line: str) -> str {
+    if !line.contains("\t") { return line.clone() }
+    let out = ""
+    let pieces = line.split("\t")
+    for i in 0..pieces.len() {
+        if i > 0 { out.push(" ".repeat(4 - out.str_width() % 4)) }
+        out.push(pieces[i])
+    }
+    out
+}
+
+/// Lines with their tabs expanded.
+pub fn untabbed(text: str) -> str { std.text.join([expand_tabs(line) for line in text.lines()], "\n") }
+
+/// As much of `text` as fits on one line of `width`, ending in `…` if that isn't all.
+pub fn one_line(text: str, width: u64) -> str {
+    let line = std.text.join(std.text.split_whitespace(text), " ")
+    let end = fitting(line, width)
+    if end < line.len() { "${line[..end]}…" } else { line }
+}

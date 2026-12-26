@@ -17,7 +17,7 @@ pub struct Reach { before: u64 = 0, after: u64 = 0, max: Option<u64> = .None, ex
 
 /// One message to print: a match, or context around one.
 pub struct Hit {
-    kind: Kind,
+    kind: transcript.Kind,
     ts: str,
     id: str,
     /// The decoded text, or the whole JSONL line for `Want.Raw`.

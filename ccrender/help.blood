@@ -1,0 +1,63 @@
+namespace ccrender
+
+priv const HELP: str = r#"Usage: ccrender [OPTIONS] [FILE...]
+
+Print Claude Code transcripts for reading. Takes transcript JSONL from files, or from standard
+input when there are none, such as records found by ccgrep. Markdown is formatted, and code is
+highlighted. A file shows what people and Claude wrote; standard input shows everything in it.
+
+Each message has a name line, and each session a title bar:
+
+  ━━ PROJECT · DATE · session SESSION-ID ━━━━━━━━━━
+  Claude  TIME  MESSAGE-ID  MODEL  CONTEXT-SIZE
+
+ccgrep takes both IDs, as --session SESSION-ID and --id MESSAGE-ID. The context size is how
+much Claude read to write the reply. A message is from You or Claude; in a subagent's transcript
+it can be a Prompt that Claude wrote to it, and the title bar ends with the subagent's own ID.
+The rest are named System prompt, Added by Claude Code, and Tool result, for a result shown
+without its call. A result otherwise goes under its call, with a │ beside it. A call starts with
+its tool's name, or with $ for a shell command that didn't fail. Edits, and changes that a command
+made to files, are shown as diffs. What Edit and Write give back is left out if it adds nothing.
+
+With -f md, the conversation is written as Markdown, ready to paste. Messages stay as they were
+written, with a line between them, and what tools were given and gave back is in code blocks. With
+-f html it's one page to send or keep, in light or dark to suit the reader. It loads nothing from
+elsewhere, so images from the web are links. Long tool calls and results are there to click open.
+
+Options:
+  --show LIST      How much of each type to show (comma list): TYPE or TYPE=full for all of it,
+                     TYPE=short for one line, TYPE=off for none. Types not named keep their
+                     defaults. Types:
+                     user, assistant, thinking, tool-use, tool-result, system,
+                     meta (text that Claude Code added), tools (tool-use,tool-result), all
+  --max-lines N    Lines to print of each tool call's input, of its output, and of the changes it
+                     made to files, counted after any wrapping. Default: 20. With -f html, what's
+                     longer, or has very long lines, starts collapsed. TYPE=short cuts other types
+  --no-limit       Print all of what --max-lines would cut. With -f html, show it already open
+  --no-group       Print each transcript record by itself, without joining the parts of a reply
+                     or putting results under their calls
+  --fields LIST    Details to show beside each name (comma list): time, id, model, context;
+                     or none. Default: all of them
+  --width N        Columns to wrap text to, up to 10000. Default: the terminal's width, up to 100.
+                     With -f md or html, only TYPE=short is cut to this, and the default is 100
+  --color WHEN     auto, always or never. Default: auto, which colors only a terminal, and
+                     only if NO_COLOR isn't set. Only -f terminal uses it
+  -f FORMAT        terminal, md (Markdown) or html. Default: from -o's extension, or terminal
+  -o FILE          Write to FILE instead of printing, replacing what's in it. A name ending in .md
+                     or .html sets the format, and any other needs -f. Nothing is written if
+                     there's nothing to print
+  --css FILE       Add the CSS in FILE to an HTML page, after its built-in styles. A comment at the
+                     top of those lists the variables and data- attributes to use
+
+Exit status: 0 if anything was printed or written, 1 if there was nothing to print, 2 on an error.
+
+Examples:
+  ccgrep --json -i 'rate limit' | ccrender           Read what a search found
+  ccgrep --json --session 1111 | ccrender            Read one session
+  ccrender --show tools=short session.jsonl          Add one line for each tool call and result
+  ccrender --show all=off,system session.jsonl       Read only the system prompt
+  ccgrep -lw 'test|lint' | xargs ccrender            Read every session that matches
+  ccrender -o notes.md session.jsonl                 Save a session as Markdown
+  ccrender -o session.html session.jsonl             Save a session as an HTML page
+  ccrender --color always session.jsonl | less -R    Page through a session in color
+"#

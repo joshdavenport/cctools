@@ -1,0 +1,116 @@
+namespace ccrender
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty } {
+    try { render(args)? } catch {
+        options.Usage { message } => {
+            std.sys.Stdio.eprintln("ccrender: $message")
+            2
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("ccrender: can't read or write $path")
+            2
+        }
+    }
+}
+
+priv fn render(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { options.Usage, std.sys.IoError } {
+    let o = parse_args(args)?
+    if o.help {
+        std.sys.Stdio.write_out(HELP)?
+        return 0
+    }
+    let css: Option<str> = if o.css is .Some(path) { .Some(read_css(path)?) } else { .None }
+    // What was piped in was chosen already.
+    let show = if o.files.is_empty() { Show.all() } else { Show.chat() }
+    show.change(o.show)
+    let c = Conversation { show: show.clone(), group: o.group, options: ReadOptions { home: std.sys.home_dir() ?? "", keep_images: o.format == .Html } }
+    let unreadable = false
+    if o.files.is_empty() {
+        if std.sys.Stdio.is_tty(0) { fail options.Usage { message: "no input: name a transcript file, or pipe in ccgrep's results; see ccrender --help" } }
+        let data = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut data)? > 0 {}
+        add(mut c, data.view_of(), "standard input")?
+    }
+    for path in o.files {
+        let data = std.bytes.Bytes.new()
+        try { std.sys.Fs.read_into(path, mut data)? } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("ccrender: can't read $path")
+            unreadable = true
+            continue
+        } }
+        add(mut c, data.view_of(), path)?
+    }
+    let out = ""
+    let layout = layout_for(o, move show)
+    match o.format {
+        .Terminal => write_terminal(mut out, c, layout),
+        .Markdown => write_as_markdown(mut out, c, layout),
+        .Html => write_as_html(mut out, c, css, layout),
+    }
+    if o.output is .Some(path) {
+        // With nothing to print, keep a file that's already there rather than empty it.
+        if !out.is_empty() { write_file(path, out)? }
+    } else {
+        std.sys.Stdio.write_out_or_broken_pipe(out)?
+    }
+    // As ccgrep does: an unread file is an error even when others were printed.
+    if unreadable { 2 } else if out.is_empty() { 1 } else { 0 }
+}
+
+priv fn add(mut c: Conversation, data: [u8], source: str) fails { options.Usage } {
+    try { c.add(data)? } catch {
+        NotJsonl { line } => fail options.Usage { message: "line $line of $source isn't a JSON record, so this isn't a transcript; to pipe in ccgrep's results, use ccgrep --json" }
+    }
+}
+
+priv fn read_css(path: str) -> str needs { std.sys.Fs } fails { options.Usage } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => fail options.Usage { message: "can't read $path" } }
+    // Some editors start a file with this mark. Inside a page, it would be part of the first selector.
+    text.strip_prefix("\u{feff}") ?? text
+}
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { options.Usage } {
+    try { std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => fail options.Usage { message: "can't write $path" } }
+}
+
+/// How the output looks. Only a terminal has color or a limit to its width: in the other formats, only
+/// short lines are cut to it.
+pub struct Layout { width: u64, color: bool, fields: Fields, show: Show, limit: Option<u64> }
+
+priv fn layout_for(o: Options, move show: Show) -> Layout needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+    let color = match o.color {
+        .Always => true,
+        .Never => false,
+        .Auto => o.output.is_none() && std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none(),
+    }
+    // The others are for reading elsewhere, so this terminal's width doesn't matter to them.
+    let width = o.width ?? (if o.format == .Terminal { default_width() } else { MAX_DEFAULT_WIDTH })
+    Layout { width, color, fields: o.fields, show, limit: o.limit }
+}
+
+/// Longer lines than this are tiring to read.
+priv const MAX_DEFAULT_WIDTH: u64 = 100
+
+/// Used when there's no terminal to ask.
+priv const FALLBACK_WIDTH: u64 = 80
+
+priv fn default_width() -> u64 needs { std.sys.Env, std.sys.Tty } {
+    let columns = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "") ?? 0
+    std.num.min(if columns > 0 { columns } else { terminal_width() ?? FALLBACK_WIDTH }, MAX_DEFAULT_WIDTH)
+}
+
+/// Asks each standard stream, since the output may be piped to a pager.
+priv fn terminal_width() -> Option<u64> needs { std.sys.Tty } {
+    for raw in [1i32, 2, 0] {
+        let fd = std.os.from_raw(raw)
+        let columns = try { std.sys.Tty.winsize(fd)?.cols.to_u64() } catch { std.sys.IoError { .. } => 0 }
+        // Handed back rather than closed: the stream is still in use.
+        let _ = std.os.into_raw(move fd)
+        if columns > 0 { return .Some(columns) }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host } { run(std.os.args()) }
+}

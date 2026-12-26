@@ -5,12 +5,13 @@ Use the `just` recipes instead of calling `blood` for these; `just` lists them a
 
 - Run `just check` very frequently, after every small edit. It runs `blood check`, which catches syntax, type and borrow checker errors and is optimized to be _extremely fast_.
 - `just test 'some words'` runs only the tests whose name contains that text.
-- `just verify` (typecheck, lint, all tests) before committing.
-- `just install` replaces the `ccgrep` on the user's PATH, so run it only when asked.
+- `just verify` (typecheck, lint, all tests, and both built tools piped together) before committing.
+- `just install` replaces the `ccgrep` and `ccrender` on the user's PATH, so run it only when asked.
 
 ## Organisation
 
 - Tools never import each other. Code that two tools need goes in a shared package; until then it stays in the tool that uses it.
+- `transcript` is that package for what a transcript record holds, and `options` for reading a command line. The tools' tests cover them; they have none of their own.
 - Test each tool through its command line: arguments and files in; stdout, stderr and exit code out.
 - Each tool has its own README. The one at the root introduces them all.
 

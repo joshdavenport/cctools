@@ -1,0 +1,102 @@
+namespace ccrender
+
+/// Adds `text`, which is Markdown, formatted. Line breaks stay where the writer put them. The page
+/// is handed back.
+pub fn write_markdown(move page: Page, text: str, base: Style) -> Page {
+    let before = page.out.len()
+    let d = Drawing { page: move page, source: Source { text: text.clone() }, unquoted: base }
+    md.parse_events(text, .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len {
+            d.keep_definitions(batch.sources[i].start)
+            d.draw(batch, i, mut inlines)
+            d.source.mark_drawn(batch, i)
+        }
+    }
+    d.keep_definitions(text.len())
+    // Some Markdown shows nothing, such as a lone `#`.
+    if d.page.out.len() == before {
+        d.page.block()
+        d.page.text(Styled.of(untabbed(text), base))
+    }
+    move d.page
+}
+
+priv struct Drawing {
+    page: Page,
+    source: Source,
+    quotes: u64 = 0,
+    /// The style of text outside quotes.
+    unquoted: Style,
+}
+
+/// The style of text with no formatting of its own.
+priv fn Drawing.base(d: Drawing) -> Style { Style { dim: d.unquoted.dim || d.quotes > 0, ..d.unquoted } }
+
+priv fn Drawing.draw(mut d: Drawing, batch: md.Batch, i: u64, mut inlines: md.Inlines) {
+    match batch.events[i] {
+        .Para { text, .. } => {
+            d.page.block()
+            d.page.text(phrase(d.source.indented(batch, text), d.base(), d.page.color, mut inlines))
+        }
+        .Heading { level, text } => {
+            if text.is_empty() { return }
+            d.page.block()
+            let line = Styled {}
+            if !d.page.color { line.push("${"#".repeat(level)} ", PLAIN) }
+            let content = phrase(text.slice(batch.text), Style { bold: true, underline: level <= 2, ..d.base() }, d.page.color, mut inlines)
+            line.append(content)
+            d.page.text(line)
+        }
+        .Rule => {
+            d.page.block()
+            d.page.row(Styled.of("─".repeat(d.page.room()), DIM))
+        }
+        // HTML is drawn as text.
+        .Raw { text } => {
+            d.page.block()
+            d.page.text(Styled.of(untabbed(std.text.from_utf8_lossy(text.slice(batch.text)).trim_end()), d.base()))
+        }
+        .Code { info, text } => {
+            d.page.block()
+            write_code(mut d.page, std.text.from_utf8_lossy(info.slice(batch.text)).trim(), std.text.from_utf8_lossy(text.slice(batch.text)), d.base())
+        }
+        .Table { text, layout } => {
+            d.page.block()
+            let table = Table.read(text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, d.base(), d.page.color, mut inlines)
+            table.write(mut d.page)
+        }
+        .Quote { count } => {
+            d.page.block()
+            for _ in 0..count { d.page.enter_quote() }
+            d.quotes += count
+        }
+        .EndQuote { count } => {
+            for _ in 0..count { d.page.leave_quote() }
+            d.quotes -= count
+        }
+        .Item { kind, position, task } => {
+            let tight = match position {
+                .First { fit } => {
+                    d.page.block()
+                    fit == .Tight
+                }
+                .Next => d.page.next_item(),
+            }
+            let bullet = match kind { .Bullet => "-", .Ordered { .. } => d.source.marker(batch.sources[i]) }
+            let checkbox = match task { .None => "", .Unchecked => "[ ] ", .Checked => "[x] " }
+            d.page.enter("$bullet $checkbox", tight)
+        }
+        .EndItem => d.page.end_item(),
+        .EndList { count, .. } => {
+            for _ in 0..count { d.page.end_item(); d.page.leave() }
+        }
+    }
+}
+
+/// Draws the link definitions before `end` that haven't been drawn.
+priv fn Drawing.keep_definitions(mut d: Drawing, end: u64) {
+    let lines = d.source.take_definitions(end)
+    if lines.is_empty() { return }
+    d.page.block()
+    for line in lines { d.page.text(Styled.of(line, d.base())) }
+}

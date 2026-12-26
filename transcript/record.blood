@@ -1,0 +1,107 @@
+namespace transcript
+
+/// One JSONL record. Its content isn't decoded until asked for, so a record can be passed over
+/// cheaply.
+pub struct Record {
+    pub id: str = "",
+    /// When it was written, as `2026-12-20T14:02:00.000Z`. Sorts as text.
+    pub ts: str = "",
+    /// Its `type`.
+    priv what: str = "",
+    /// Marked as text the harness added.
+    priv flagged: bool = false,
+    /// Whether a person wrote it, where the record says.
+    priv human: Option<bool> = .None,
+    priv line: [u8],
+}
+
+/// Reads to the end of the line, so a record still being written fails.
+pub fn Record.read(line: [u8]) -> Record fails { std.json.Bad } {
+    let r = Record { line }
+    let fields = std.json.Cursor.new(line)
+    while fields.next_field()? is .Some(f) {
+        if std.json.key_eq(f.key_raw, "type") {
+            r.what = f.value.as_str()?
+        } else if std.json.key_eq(f.key_raw, "timestamp") {
+            r.ts = f.value.as_str()?
+        } else if std.json.key_eq(f.key_raw, "uuid") {
+            r.id = f.value.as_str()?
+        } else if std.json.key_eq(f.key_raw, "isMeta") || std.json.key_eq(f.key_raw, "isCompactSummary") {
+            r.flagged = r.flagged || f.value.as_bool()?
+        } else if std.json.key_eq(f.key_raw, "origin") && f.value.kind()? != .Null {
+            r.human = .Some(is_human(f.value) ?? false)
+        }
+    }
+    r
+}
+
+/// What the record says; empty for one that isn't part of the conversation. Finding it means
+/// scanning the line again, so keep it rather than asking twice.
+pub fn Record.content(r: Record) -> Content fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(r.line)
+    if r.what == "assistant" {
+        let message = doc.field("message")?
+        return Content { reply: .Some(message), ..content_of(message.field("content")?, .Assistant)? }
+    }
+    if r.what == "user" {
+        let content = doc.field("message")?.field("content")?
+        let injected = r.flagged || (if r.human is .Some(h) { !h } else { starts_injected(r.line[content.offset()..]) })
+        return content_of(content, if injected { .Meta } else { .User })?
+    }
+    if r.what == "attachment" {
+        let a = doc.field("attachment")?
+        let what = a.str_or("type", "")?
+        if what == "queued_command" {
+            // Sent while Claude was working. Only an explicit human origin means a person typed it.
+            let human = if a.opt_field("origin")? is .Some(o) { is_human(o)? } else { false }
+            return content_of(a.field("prompt")?, if human { .User } else { .Meta })?
+        }
+        if what == "prompt_snapshot" { return content_of(a.field("systemPrompt")?, .System)? }
+    }
+    Content {}
+}
+
+/// The ID of its session. Like the other details below, it's looked up when asked for.
+pub fn Record.session(r: Record) -> str fails { std.json.Bad } { std.json.Cursor.new(r.line).str_or("sessionId", "")? }
+
+/// The directory Claude Code was working in.
+pub fn Record.directory(r: Record) -> str fails { std.json.Bad } { std.json.Cursor.new(r.line).str_or("cwd", "")? }
+
+/// Whether it's from a subagent's transcript, where Claude wrote the user text.
+pub fn Record.in_subagent(r: Record) -> bool fails { std.json.Bad } { std.json.Cursor.new(r.line).bool_or("isSidechain", false)? }
+
+/// The ID of the subagent whose transcript it's from, or `""`. A subagent shares its session's ID.
+pub fn Record.subagent(r: Record) -> str fails { std.json.Bad } { std.json.Cursor.new(r.line).str_or("agentId", "")? }
+
+/// What Claude Code keeps about a tool's result for itself, in a form that depends on the tool. Only
+/// a record with one result has it, and not all of those do.
+pub fn Record.result_details(r: Record) -> Option<std.json.Cursor> fails { std.json.Bad } { std.json.Cursor.new(r.line).opt_field("toolUseResult")? }
+
+/// The first group of a record's ID: 8 characters, which almost never name two records.
+pub fn short_id(id: str) -> str { id[..id.find("-") ?? id.len()].clone() }
+
+/// `path` with the home directory written as `~`.
+pub fn short_path(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+priv fn is_human(origin: std.json.Cursor) -> bool fails { std.json.Bad } { origin.str_or("kind", "")? == "human" }
+
+/// How text the harness wrote opens, for records that don't carry an `origin`.
+priv const INJECTED_OPENINGS: [str; 8] = [
+    "<task-notification>", "<system-reminder>", "<local-command-caveat>", "<local-command-stdout>",
+    "<local-command-stderr>", "<bash-stdout>", "<bash-stderr>", "[Request interrupted by user",
+]
+
+/// `raw_content` runs from the start of the content to the end of the line. Finding where the
+/// content ends would mean scanning all of it.
+priv fn starts_injected(raw_content: [u8]) -> bool {
+    let block = "[{\"type\":\"text\",\"text\":\""
+    let from = if raw_content.starts_with(block) { block.len() } else { 1 }
+    if from >= raw_content.len() { return false }
+    let head = raw_content[from..]
+    for opening in INJECTED_OPENINGS {
+        if head.starts_with(opening) { return true }
+    }
+    false
+}

@@ -1,0 +1,73 @@
+namespace ccrender
+
+/// How much of a type to show. `Short` is one line for each block.
+@derive(Copy, Eq)
+pub enum Detail { Full, Short, Off }
+
+/// How much of each type to show, or a change to that. Types it doesn't name are off.
+pub struct Show { priv rules: Vec<Rule> = [] }
+
+/// A later rule for the same type wins.
+@derive(Copy)
+priv struct Rule { kind: transcript.Kind, detail: Detail }
+
+pub fn Show.of(s: Show, kind: transcript.Kind) -> Detail {
+    let detail: Detail = .Off
+    for r in s.rules {
+        if r.kind == kind { detail = r.detail }
+    }
+    detail
+}
+
+pub fn Show.is_short(s: Show, kind: transcript.Kind) -> bool { s.of(kind) == .Short }
+
+priv fn Show.set(mut s: Show, kinds: [transcript.Kind], detail: Detail) {
+    for kind in kinds { s.rules.push(Rule { kind, detail }) }
+}
+
+/// Changes only the types that `other` names.
+pub fn Show.change(mut s: Show, other: Show) {
+    for r in other.rules { s.rules.push(r) }
+}
+
+pub fn Show.all() -> Show {
+    let s = Show {}
+    s.set(transcript.KINDS, .Full)
+    s
+}
+
+/// Only what people and Claude wrote.
+pub fn Show.chat() -> Show {
+    let s = Show {}
+    s.set([.User, .Assistant], .Full)
+    s
+}
+
+/// A comma list such as `tools=short,thinking`, in which a bare name means `full`.
+pub fn parse_show(list: str) -> Show fails { options.Usage } {
+    let show = Show {}
+    for raw in list.split(",") {
+        let entry = raw.trim()
+        let eq = entry.find("=") ?? entry.len()
+        // Underscores work too, since that's how the JSONL spells them.
+        let name = entry[..eq].trim().replace("_", "-")
+        let detail: Detail = if eq == entry.len() { .Full } else { parse_detail(entry[eq + 1..].trim(), name)? }
+        if name == "all" {
+            show.set(transcript.KINDS, detail)
+        } else if name == "tools" {
+            show.set([.ToolUse, .ToolResult], detail)
+        } else if transcript.Kind.from_name(name) is .Some(kind) {
+            show.set([kind], detail)
+        } else {
+            fail options.Usage { message: "unknown type '$name': use user, assistant, thinking, tool-use, tool-result, system, meta, tools or all" }
+        }
+    }
+    show
+}
+
+priv fn parse_detail(value: str, name: str) -> Detail fails { options.Usage } {
+    if value == "full" { return .Full }
+    if value == "short" { return .Short }
+    if value == "off" { return .Off }
+    fail options.Usage { message: "unknown setting '$value' for $name: use full, short or off" }
+}

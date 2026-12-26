@@ -1,0 +1,7 @@
+namespace transcript
+
+/// A record's timestamp in local time, in a `std.time.format_civil` format. One that can't be
+/// read comes back as it is.
+pub fn local_time(ts: str, format: str) -> str needs { std.sys.Clock } {
+    try { std.time.format_civil(std.time.local(std.time.parse_rfc3339(ts)?)?, format) } catch { std.Malformed { .. } | std.sys.IoError { .. } => ts.clone() }
+}

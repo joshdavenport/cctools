@@ -1,0 +1,104 @@
+namespace ccrender
+
+pub const TOOL: Style = Style { bold: true }
+
+/// Adds a tool call with the result it has, or a result alone. The page is handed back.
+pub fn write_tool(move page: Page, tool: Tool, layout: Layout) -> Page {
+    if layout.show.is_short(.ToolUse) {
+        if !tool.name.is_empty() { write_short_call(mut page, tool) }
+        return write_back(move page, tool.steps, tool.failed, layout)
+    }
+    if !tool.name.is_empty() && tool.plain_command().is_none() { write_heading(mut page, tool) }
+    for i in 0..tool.steps.len() {
+        if i > 0 { page.block() }
+        if tool.steps[i].given is .Some(part) {
+            // A command stands where a name would.
+            page.enter(if part is .Command(_) { "" } else { "  " }, true)
+            page = write_part(move page, part, layout)
+            page.leave()
+        }
+        page = write_back(move page, tool.steps.view_of()[i..i + 1], tool.failed, layout)
+    }
+    page
+}
+
+priv fn name_of(tool: Tool) -> Styled {
+    Styled.of(tool.title(), if tool.failed { FAILED } else { TOOL })
+}
+
+/// Adds the call's name, with what it's about beside it, or under it if that doesn't fit.
+priv fn write_heading(mut page: Page, tool: Tool) {
+    let line = name_of(tool)
+    if !tool.subject.is_empty() { line.push("  ${tool.subject}", PLAIN) }
+    if line.text.str_width() <= page.room() {
+        page.row(line)
+        return
+    }
+    page.text(name_of(tool))
+    if tool.subject.is_empty() { return }
+    page.enter("  ", true)
+    page.text(Styled.of(tool.subject, PLAIN))
+    page.leave()
+}
+
+priv fn write_short_call(mut page: Page, tool: Tool) {
+    if tool.plain_command() is .Some(command) {
+        page.one_row(Styled.of(PROMPT, TOOL), command, PLAIN)
+        return
+    }
+    let about = tool.about()
+    let start = name_of(tool)
+    if !about.is_empty() { start.push("  ", PLAIN) }
+    page.one_row(move start, about, PLAIN)
+}
+
+/// Adds what a tool gave back for `steps`, if there's a result.
+priv fn write_back(move page: Page, steps: [Step], failed: bool, layout: Layout) -> Page {
+    let is_short = layout.show.is_short(.ToolResult)
+    let has_result = false
+    let is_empty = true
+    let words: Vec<str> = []
+    page.enter_output(failed)
+    for step in steps {
+        let .Some(back) = step.back else { continue }
+        has_result = true
+        for part in back {
+            is_empty = false
+            if is_short {
+                words.push(part.words())
+                continue
+            }
+            page.block()
+            page = write_part(move page, part, layout)
+        }
+    }
+    if has_result && is_empty { words.push(NO_OUTPUT.clone()) }
+    if !words.is_empty() { page.one_row(Styled {}, std.text.join(words, " "), PLAIN) }
+    page.leave()
+    page
+}
+
+priv fn write_part(move page: Page, part: Part, layout: Layout) -> Page {
+    match part {
+        .Markdown(text) => {
+            let start = page.start_cut()
+            page.enter("", false)
+            page = write_markdown(move page, text, PLAIN)
+            page.leave()
+            page.end_cut(start, layout.limit)
+        }
+        .Note { .. } => {
+            let start = page.start_cut()
+            page.text(Styled.of(part.words(), DIM))
+            page.end_cut(start, layout.limit)
+        }
+        .Text(text) => write_excerpt(mut page, text, "", .None, layout.limit),
+        .Image(_) => write_excerpt(mut page, part.words(), "", .None, layout.limit),
+        .Command(command) => write_excerpt(mut page, command, "", .Prompt, layout.limit),
+        .Code { language, text, first_line } => {
+            let gutter: Gutter = if first_line is .Some(n) { .Numbers(n) } else { .None }
+            write_excerpt(mut page, text, language, gutter, layout.limit)
+        }
+    }
+    page
+}

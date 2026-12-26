@@ -1,0 +1,105 @@
+namespace ccrender
+
+priv const PERSON: Style = Style { bold: true, hue: .Cyan }
+priv const CLAUDE: Style = Style { bold: true, hue: .Magenta }
+priv const OTHER: Style = Style { bold: true }
+pub const FAILED: Style = Style { bold: true, hue: .Red }
+priv const TITLE: Style = Style { bold: true }
+
+pub fn write_terminal(mut out: str, c: Conversation, layout: Layout) needs { std.sys.Clock } {
+    for session in c.sessions {
+        if !out.is_empty() { out.push("\n") }
+        write_title(mut out, session, layout)
+        for m in session.messages {
+            out.push("\n")
+            write_name(mut out, m, layout)
+            out.push(blocks_of(m, layout))
+        }
+    }
+}
+
+priv fn write_title(mut out: str, s: Session, layout: Layout) needs { std.sys.Clock } {
+    let parts = s.title()
+    let whole = "━━ ${std.text.join(parts, " · ")}"
+    if whole.str_width() <= layout.width || parts.len() < 2 {
+        write_bar(mut out, whole, layout)
+        return
+    }
+    write_bar(mut out, "━━ ${parts[0]}", layout)
+    write_stacked(mut out, parts.view_of()[1..], layout)
+}
+
+/// Fills the rest of the line, if there's room to.
+priv fn write_bar(mut out: str, title: str, layout: Layout) {
+    let used = title.str_width() + 1
+    let fill = if used < layout.width { " ${"━".repeat(layout.width - used)}" } else { "" }
+    write_line(mut out, "$title$fill", TITLE, layout)
+}
+
+priv fn write_name(mut out: str, m: Message, layout: Layout) needs { std.sys.Clock } {
+    let name = m.author.name()
+    let style = match m.author {
+        .Person | .Prompt => PERSON,
+        .Claude => CLAUDE,
+        .Meta | .System | .Tool => OTHER,
+        .FailedTool => FAILED,
+    }
+    let origin = m.origin(layout.fields)
+    let model = m.model_details(layout.fields)
+    let details = ""
+    for d in origin { details.push("  $d") }
+    for d in model { details.push("  $d") }
+    if name.len() + details.str_width() <= layout.width {
+        out.push(paint(name, style, layout.color))
+        write_line(mut out, details, DIM, layout)
+        return
+    }
+    write_line(mut out, name, style, layout)
+    write_stacked(mut out, origin, layout)
+    write_stacked(mut out, model, layout)
+}
+
+/// The details on a line of their own, or on one each if that's too long.
+priv fn write_stacked(mut out: str, details: [str], layout: Layout) {
+    if details.is_empty() { return }
+    let line = std.text.join(details.to_vec(), " · ")
+    if line.str_width() <= layout.width {
+        write_line(mut out, line, DIM, layout)
+    } else {
+        for d in details { write_line(mut out, d, DIM, layout) }
+    }
+}
+
+/// Everything a message says and does.
+priv fn blocks_of(m: Message, layout: Layout) -> str {
+    let page = Page.new(layout.width, layout.color)
+    let after_short = false
+    for b in m.blocks {
+        let short = layout.show.is_short(b.kind) && (!b.tool.has_back() || layout.show.is_short(.ToolResult))
+        // Short blocks have no blank lines between them.
+        if !(short && after_short) { page.block() }
+        after_short = short
+        match b.kind {
+            .User | .Assistant | .System | .Meta => {
+                if short { page.one_row(Styled {}, b.text, PLAIN) } else { page = write_markdown(move page, b.text, PLAIN) }
+            }
+            .Thinking => {
+                if short {
+                    page.one_row(Styled.of("Thinking  ", DIM), b.text, DIM)
+                } else {
+                    page.text(Styled.of("Thinking", DIM))
+                    page.enter("  ", false)
+                    page = write_markdown(move page, b.text, DIM)
+                    page.leave()
+                }
+            }
+            .ToolUse | .ToolResult => page = write_tool(move page, b.tool, layout),
+        }
+    }
+    move page.out
+}
+
+priv fn write_line(mut out: str, text: str, style: Style, layout: Layout) {
+    out.push(paint(text, style, layout.color))
+    out.push("\n")
+}

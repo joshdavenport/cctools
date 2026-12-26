@@ -1,0 +1,58 @@
+namespace ccrender
+
+/// Transcript text made safe to print: no terminal control sequences, and no control characters
+/// but newlines and tabs. Blank lines around it go too.
+pub fn clean(raw: [u8]) -> str { clean_lines(raw, false) }
+
+/// [[clean]], for code, which keeps the blank lines it starts with, since its lines may be numbered.
+pub fn clean_code(raw: [u8]) -> str { clean_lines(raw, true) }
+
+priv fn clean_lines(raw: [u8], keep_top: bool) -> str {
+    // Decoding first means no broken character can turn into a control when its neighbours go.
+    let text = std.text.from_utf8_lossy(raw)
+    let safe = std.bytes.Bytes.with_capacity(text.len())
+    let stripped = std.bytes.Bytes.new()
+    let started = keep_top
+    let is_first = true
+    for line in text.lines_views() {
+        if started && !is_first { safe.push_byte('\n') }
+        is_first = false
+        // A sequence left open ends with its line, so it can't swallow the rest of the text.
+        let pending: ansi.Pending = .None
+        stripped.clear()
+        ansi.strip_into(line, mut pending, .All, mut stripped)
+        if !started && stripped.view_of().trim_ascii().is_empty() { continue }
+        started = true
+        push_printable(mut safe, stripped.view_of())
+    }
+    std.text.from_utf8_lossy(safe.view_of().trim_ascii_end())
+}
+
+/// [[clean]], for a detail that has to stay on one line.
+pub fn clean_line(raw: str) -> str { clean(raw).replace("\n", " ").replace("\t", " ") }
+
+/// Leaves out the control characters that aren't part of a sequence, such as backspaces and
+/// carriage returns, which can overwrite what's already on the line.
+priv fn push_printable(mut out: std.bytes.Bytes, line: [u8]) {
+    for b in line {
+        if (b >= 0x20 && b != 0x7f) || b == '\t' { out.push_byte(b) }
+    }
+}
+
+/// One line of text that Markdown has decoded. That can bring control characters back, from
+/// entities such as `&#27;`.
+pub fn printable(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let at = 0
+    while at < raw.len() {
+        let b = raw[at]
+        if b == '\n' || b == '\t' {
+            out.push_byte(' ')
+        } else if b >= 0x20 && b != 0x7f {
+            // The rest of these take up two bytes.
+            if ansi.is_control(raw, at) { at += 1 } else { out.push_byte(b) }
+        }
+        at += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

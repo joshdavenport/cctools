@@ -1,0 +1,148 @@
+namespace ccrender
+
+/// A table, with its cells formatted.
+pub struct Table {
+    priv heads: Vec<Styled>,
+    priv aligns: Vec<md.Align>,
+    priv rows: Vec<Vec<Styled>> = [],
+}
+
+/// The space between columns.
+priv const GUTTER: u64 = 2
+
+/// `text` is the whole table, whose rows start at `body`.
+pub fn Table.read(text: [u8], columns: [md.TableColumn], body: u64, base: Style, color: bool, mut inlines: md.Inlines) -> Table {
+    let t = Table { heads: [], aligns: [] }
+    for c in columns {
+        t.heads.push(phrase_cell(c.cell.slice(text), Style { bold: true, ..base }, color, mut inlines))
+        t.aligns.push(c.align)
+    }
+    for spans in table_rows(text, body) {
+        let row = [phrase_cell(c.slice(text), base, color, mut inlines) for c in spans]
+        // Cells past the last heading are kept: a stray `|` in the text makes them.
+        while t.heads.len() < row.len() {
+            t.heads.push(Styled {})
+            t.aligns.push(.None)
+        }
+        t.rows.push(move row)
+    }
+    t
+}
+
+/// Where the cells of each row are in a table's text, whose rows start at `body`.
+pub fn table_rows(text: [u8], body: u64) -> Vec<Vec<md.Span>> {
+    let rows: Vec<Vec<md.Span>> = []
+    let cells: Vec<md.Span> = []
+    let at = body
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        md.split_table_row(text[at..end], mut cells)
+        rows.push([md.Span { start: at + c.start, end: at + c.end } for c in cells])
+        at = end + 1
+    }
+    rows
+}
+
+/// Writes the table as columns, or if they can't fit, as a list of its rows.
+pub fn Table.write(t: Table, mut page: Page) {
+    if t.fit(page.room()) is .Some(widths) { t.write_columns(mut page, widths) } else { t.write_list(mut page) }
+}
+
+/// How wide to make each column so that the table is at most `room` wide without splitting a word.
+/// The widest columns give up space first.
+priv fn Table.fit(t: Table, room: u64) -> Option<Vec<u64>> {
+    let gutters = GUTTER * (t.heads.len() - 1)
+    let least: Vec<u64> = []
+    let full: Vec<u64> = []
+    for i in 0..t.heads.len() {
+        let (word, line) = extent(t.heads[i].text)
+        for row in t.rows {
+            if i < row.len() {
+                let (w, l) = extent(row[i].text)
+                word = std.num.max(word, w)
+                line = std.num.max(line, l)
+            }
+        }
+        least.push(word)
+        full.push(line)
+    }
+    let most = room
+    loop {
+        let widths = [std.num.max(least[i], std.num.min(full[i], most)) for i in 0..full.len()]
+        let total = gutters
+        for w in widths { total += w }
+        if total <= room { return .Some(widths) }
+        if most == 0 { return .None }
+        most -= 1
+    }
+}
+
+/// The widths of a cell's longest word and of its longest line.
+priv fn extent(text: str) -> (u64, u64) { (widest(text, wrap(text, 1)), widest(text, wrap(text, text.len() + 1))) }
+
+priv fn Table.write_columns(t: Table, mut page: Page, widths: [u64]) {
+    t.write_row(mut page, t.heads, widths)
+    let rule = Styled {}
+    for i in 0..widths.len() {
+        if i > 0 { rule.push(" ".repeat(GUTTER), PLAIN) }
+        rule.push("─".repeat(widths[i]), DIM)
+    }
+    page.row(rule)
+    // Blank lines keep the rows apart if any has more than one line.
+    let wraps = false
+    for row in t.rows {
+        for i in 0..row.len() { if wrap(row[i].text, widths[i]).len() > 1 { wraps = true } }
+    }
+    for i in 0..t.rows.len() {
+        if i > 0 && wraps { page.row(Styled {}) }
+        t.write_row(mut page, t.rows[i], widths)
+    }
+}
+
+priv fn Table.write_row(t: Table, mut page: Page, cells: [Styled], widths: [u64]) {
+    let wrapped = [wrap(cells[i].text, widths[i]) for i in 0..cells.len()]
+    let height = 1
+    for w in wrapped { height = std.num.max(height, w.len()) }
+    for n in 0..height {
+        let line = Styled {}
+        // Where the cell starts, and how much of the line is used.
+        let start = 0
+        let used = 0
+        for i in 0..cells.len() {
+            if n < wrapped[i].len() {
+                let part = wrapped[i][n]
+                let width = cells[i].text.str_width_range(part.start, part.end)
+                let spare = widths[i] - width
+                let pad = match t.aligns[i] { .None | .Left => 0, .Center => spare / 2, .Right => spare }
+                if width > 0 {
+                    line.push(" ".repeat(start + pad - used), PLAIN)
+                    line.push_part(cells[i], part.start, part.end)
+                    used = start + pad + width
+                }
+            }
+            start += widths[i] + GUTTER
+        }
+        page.row(line)
+    }
+}
+
+/// Writes each row as lines of `Heading: cell`.
+priv fn Table.write_list(t: Table, mut page: Page) {
+    if t.rows.is_empty() {
+        for head in t.heads { if !head.text.is_empty() { page.text(head) } }
+    }
+    for n in 0..t.rows.len() {
+        if n > 0 { page.row(Styled {}) }
+        for i in 0..t.rows[n].len() {
+            let cell = t.rows[n][i]
+            if cell.text.is_empty() { continue }
+            let line = Styled {}
+            if !t.heads[i].text.is_empty() {
+                line.append(t.heads[i])
+                line.push(": ", PLAIN)
+            }
+            line.append(cell)
+            page.text(line)
+        }
+    }
+}

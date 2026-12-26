@@ -1,8 +1,5 @@
 namespace ccgrep
 
-/// A mistake in how ccgrep was called, and what to do instead.
-pub struct Usage { message: str }
-
 /// The command line as given. Values that need the clock or the file system stay as text.
 pub struct Options {
     help: bool = false,
@@ -33,104 +30,48 @@ priv enum Opt {
     Habit,
 }
 
-/// How an option is spelled, and whether a value follows it.
-priv struct Flag { opt: Opt, short: str = "", long: str, takes_value: bool = false }
-
-priv const FLAGS: [Flag; 31] = [
-    Flag { opt: .Pattern, short: "e", long: "regexp", takes_value: true },
-    Flag { opt: .IgnoreCase, short: "i", long: "ignore-case" },
-    Flag { opt: .Fixed, short: "F", long: "fixed-strings" },
-    Flag { opt: .Word, short: "w", long: "word-regexp" },
-    Flag { opt: .Types, short: "t", long: "type", takes_value: true },
-    Flag { opt: .TypesNot, short: "T", long: "type-not", takes_value: true },
-    Flag { opt: .Subagents, long: "subagents" },
-    Flag { opt: .IncludeCurrent, long: "include-current" },
-    Flag { opt: .Dir, short: "d", long: "dir", takes_value: true },
-    Flag { opt: .Glob, short: "g", long: "glob", takes_value: true },
-    Flag { opt: .Session, long: "session", takes_value: true },
-    Flag { opt: .Id, long: "id", takes_value: true },
-    Flag { opt: .Since, long: "since", takes_value: true },
-    Flag { opt: .Until, long: "until", takes_value: true },
-    Flag { opt: .After, short: "A", long: "after-context", takes_value: true },
-    Flag { opt: .Before, short: "B", long: "before-context", takes_value: true },
-    Flag { opt: .Around, short: "C", long: "context", takes_value: true },
-    Flag { opt: .Max, short: "m", long: "max-count", takes_value: true },
-    Flag { opt: .Expand, long: "expand" },
-    Flag { opt: .OnlyMatching, short: "o", long: "only-matching" },
-    Flag { opt: .Json, long: "json" },
-    Flag { opt: .Paths, short: "l", long: "files-with-matches" },
-    Flag { opt: .Count, short: "c", long: "count" },
-    Flag { opt: .Quiet, short: "q", long: "quiet" },
-    Flag { opt: .LineNumber, short: "n", long: "line-number" },
-    Flag { opt: .NoHeaders, short: "h", long: "no-filename" },
-    Flag { opt: .Help, long: "help" },
-    Flag { opt: .Habit, short: "r", long: "recursive" },
-    Flag { opt: .Habit, short: "R", long: "dereference-recursive" },
-    Flag { opt: .Habit, short: "H", long: "with-filename" },
-    Flag { opt: .Habit, short: "E", long: "extended-regexp" },
+priv const FLAGS: [options.Flag<Opt>; 31] = [
+    options.Flag { opt: .Pattern, short: "e", long: "regexp", takes_value: true },
+    options.Flag { opt: .IgnoreCase, short: "i", long: "ignore-case" },
+    options.Flag { opt: .Fixed, short: "F", long: "fixed-strings" },
+    options.Flag { opt: .Word, short: "w", long: "word-regexp" },
+    options.Flag { opt: .Types, short: "t", long: "type", takes_value: true },
+    options.Flag { opt: .TypesNot, short: "T", long: "type-not", takes_value: true },
+    options.Flag { opt: .Subagents, long: "subagents" },
+    options.Flag { opt: .IncludeCurrent, long: "include-current" },
+    options.Flag { opt: .Dir, short: "d", long: "dir", takes_value: true },
+    options.Flag { opt: .Glob, short: "g", long: "glob", takes_value: true },
+    options.Flag { opt: .Session, long: "session", takes_value: true },
+    options.Flag { opt: .Id, long: "id", takes_value: true },
+    options.Flag { opt: .Since, long: "since", takes_value: true },
+    options.Flag { opt: .Until, long: "until", takes_value: true },
+    options.Flag { opt: .After, short: "A", long: "after-context", takes_value: true },
+    options.Flag { opt: .Before, short: "B", long: "before-context", takes_value: true },
+    options.Flag { opt: .Around, short: "C", long: "context", takes_value: true },
+    options.Flag { opt: .Max, short: "m", long: "max-count", takes_value: true },
+    options.Flag { opt: .Expand, long: "expand" },
+    options.Flag { opt: .OnlyMatching, short: "o", long: "only-matching" },
+    options.Flag { opt: .Json, long: "json" },
+    options.Flag { opt: .Paths, short: "l", long: "files-with-matches" },
+    options.Flag { opt: .Count, short: "c", long: "count" },
+    options.Flag { opt: .Quiet, short: "q", long: "quiet" },
+    options.Flag { opt: .LineNumber, short: "n", long: "line-number" },
+    options.Flag { opt: .NoHeaders, short: "h", long: "no-filename" },
+    options.Flag { opt: .Help, long: "help" },
+    options.Flag { opt: .Habit, short: "r", long: "recursive" },
+    options.Flag { opt: .Habit, short: "R", long: "dereference-recursive" },
+    options.Flag { opt: .Habit, short: "H", long: "with-filename" },
+    options.Flag { opt: .Habit, short: "E", long: "extended-regexp" },
 ]
 
-pub fn parse_args(args: Vec<str>) -> Options fails { Usage } {
+pub fn parse_args(args: Vec<str>) -> Options fails { options.Usage } {
     let p = Parser {}
-    let i = 0
-    let only_positional = false
-    let positional = []
-    while i < args.len() {
-        let arg = args[i].clone()
-        i += 1
-        if only_positional || arg == "-" || !arg.starts_with("-") {
-            positional.push(arg)
-        } else if arg == "--" {
-            only_positional = true
-        } else if arg.starts_with("--") {
-            let eq = arg.find("=") ?? arg.len()
-            let name = arg[..eq].clone()
-            let flag = find_flag(name[2..], false, name)?
-            if !flag.takes_value {
-                if eq < arg.len() { fail Usage { message: "option '$name' takes no value" } }
-                p.set(flag.opt, "", name)?
-            } else if eq < arg.len() {
-                p.set(flag.opt, move arg[eq + 1..].clone(), name)?
-            } else {
-                p.set(flag.opt, move value_after(args, mut i, name)?, name)?
-            }
-        } else {
-            // Bundled short options: `-io`, `-C2`, `-tuser`.
-            let at = 1
-            while at < arg.len() {
-                let end = at + 1
-                while !arg.is_char_boundary(end) { end += 1 }
-                let name = "-${arg[at..end]}"
-                let flag = find_flag(arg[at..end], true, name)?
-                at = end
-                if !flag.takes_value {
-                    p.set(flag.opt, "", name)?
-                    continue
-                }
-                if at < arg.len() {
-                    p.set(flag.opt, move arg[at..].clone(), name)?
-                } else {
-                    p.set(flag.opt, move value_after(args, mut i, name)?, name)?
-                }
-                break
-            }
-        }
+    let reader = options.Reader.new("ccgrep", args)
+    while reader.next(FLAGS)? is .Some(given) {
+        let options.Given { opt, value, shown } = move given
+        p.set(opt, move value, shown)?
     }
-    Parser.finish(move p, move positional)?
-}
-
-/// The next argument, as the value of the option `shown`.
-priv fn value_after(args: Vec<str>, mut i: u64, shown: str) -> str fails { Usage } {
-    if i == args.len() { fail Usage { message: "option '$shown' needs a value" } }
-    i += 1
-    args[i - 1].clone()
-}
-
-priv fn find_flag(name: str, short: bool, shown: str) -> Flag fails { Usage } {
-    for f in FLAGS {
-        if !name.is_empty() && name == (if short { f.short } else { f.long }) { return f.clone() }
-    }
-    fail Usage { message: "unsupported option '$shown'; see ccgrep --help" }
+    Parser.finish(move p, reader.positional.clone())?
 }
 
 priv struct Parser {
@@ -144,7 +85,7 @@ priv struct Parser {
     quiet: bool = false,
 }
 
-priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails { Usage } {
+priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails { options.Usage } {
     match opt {
         .Pattern => p.o.patterns.push(move value),
         .IgnoreCase => p.o.how.ignore_case = true,
@@ -160,13 +101,13 @@ priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails {
         .Id => p.o.ids.push(move value),
         .Since => p.o.since = move value,
         .Until => p.o.until = move value,
-        .After => p.o.after = parse_count(value, shown)?,
-        .Before => p.o.before = parse_count(value, shown)?,
+        .After => p.o.after = options.parse_count(value, shown)?,
+        .Before => p.o.before = options.parse_count(value, shown)?,
         .Around => {
-            p.o.before = parse_count(value, shown)?
+            p.o.before = options.parse_count(value, shown)?
             p.o.after = p.o.before
         }
-        .Max => p.o.max = .Some(parse_count(value, shown)?),
+        .Max => p.o.max = .Some(options.parse_count(value, shown)?),
         .Expand => p.o.expand = true,
         .OnlyMatching => p.spans = true,
         .Json => p.json = true,
@@ -180,18 +121,18 @@ priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails {
     }
 }
 
-priv fn Parser.finish(move p: Parser, move positional: Vec<str>) -> Options fails { Usage } {
+priv fn Parser.finish(move p: Parser, move positional: Vec<str>) -> Options fails { options.Usage } {
     if p.o.help { return move p.o }
     let extra = if p.o.patterns.is_empty() { 1 } else { 0 }
     if positional.len() > extra {
-        fail Usage { message: "unexpected argument '${positional[extra]}': ccgrep always searches all transcripts; use -d DIR to limit it to one project" }
+        fail options.Usage { message: "unexpected argument '${positional[extra]}': ccgrep always searches all transcripts; use -d DIR to limit it to one project" }
     }
     p.o.patterns.append_move(move positional)
     let by_id = !p.o.ids.is_empty()
     if p.o.patterns.is_empty() {
         // A message or session ID says what to print by itself; anything wider needs a pattern.
-        if !by_id && p.o.sessions.is_empty() { fail Usage { message: "no pattern given; see ccgrep --help" } }
-        if p.spans { fail Usage { message: "-o needs a pattern" } }
+        if !by_id && p.o.sessions.is_empty() { fail options.Usage { message: "no pattern given; see ccgrep --help" } }
+        if p.spans { fail options.Usage { message: "-o needs a pattern" } }
         p.o.patterns.push("")
     }
     if by_id {
@@ -199,21 +140,15 @@ priv fn Parser.finish(move p: Parser, move positional: Vec<str>) -> Options fail
         p.o.subagents = true
         p.o.include_current = true
     }
-    if p.spans && p.json { fail Usage { message: "-o and --json can't be combined: --json prints whole records" } }
+    if p.spans && p.json { fail options.Usage { message: "-o and --json can't be combined: --json prints whole records" } }
     p.o.kinds = (p.only ?? (if by_id { KindSet.all() } else { KindSet.chat() })).minus(p.not)
-    if p.o.kinds.is_empty() { fail Usage { message: "-T removed every type; nothing is left to search" } }
+    if p.o.kinds.is_empty() { fail options.Usage { message: "-T removed every type; nothing is left to search" } }
     p.o.style.mode = if p.quiet { .Quiet } else if p.paths { .Paths } else if p.counts { .Counts } else if p.json { .Json } else if p.spans { .OnlyMatching } else { .Messages }
     move p.o
 }
 
-priv fn parse_count(value: str, shown: str) -> u64 fails { Usage } {
-    try { std.num.parse_u64(value)? } catch {
-        std.Malformed { .. } | std.Overflow { .. } => fail Usage { message: "option '$shown' needs a number, not '$value'" }
-    }
-}
-
 /// A comma list of type names. Underscores work too, since that's how the JSONL spells them.
-priv fn parse_kinds(list: str) -> KindSet fails { Usage } {
+priv fn parse_kinds(list: str) -> KindSet fails { options.Usage } {
     let set = KindSet {}
     for raw in list.split(",") {
         let name = raw.trim().replace("_", "-")
@@ -222,9 +157,7 @@ priv fn parse_kinds(list: str) -> KindSet fails { Usage } {
     set
 }
 
-priv fn parse_kind(name: str) -> KindSet fails { Usage } {
-    for k in KINDS {
-        if k.name() == name { return KindSet {}.with(k) }
-    }
-    fail Usage { message: "unknown type '$name': use user, assistant, thinking, tool-use, tool-result, system, meta, default or all" }
+priv fn parse_kind(name: str) -> KindSet fails { options.Usage } {
+    if transcript.Kind.from_name(name) is .Some(k) { return KindSet {}.with(k) }
+    fail options.Usage { message: "unknown type '$name': use user, assistant, thinking, tool-use, tool-result, system, meta, default or all" }
 }
