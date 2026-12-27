@@ -15,7 +15,7 @@ concurrency:
 jobs:
   verify:
     # GitHub is often short of macOS machines, so pull requests don't wait for one. ccgrep's C code only
-    # does anything on macOS, so that's checked once merged.
+    # does anything on macOS, so `just signoff` checks that before merging, and this does once merged.
     runs-on: ${{ github.event_name == 'push' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:

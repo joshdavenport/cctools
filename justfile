@@ -23,6 +23,10 @@ test FILTER="":
 pipe: build
     ./test-pipe.sh
 
+# Verify the pushed commit on this Mac, and record the result on GitHub
+signoff:
+    ./signoff.sh
+
 # Build optimised binaries in ./bin
 build:
     mkdir -p bin

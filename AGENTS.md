@@ -6,6 +6,10 @@ Use the `just` recipes instead of calling `blood` for these; `just` lists them a
 - Run `just check` very frequently, after every small edit. It runs `blood check`, which catches syntax, type and borrow checker errors and is optimized to be _extremely fast_.
 - `just test 'some words'` runs only the tests whose name contains that text.
 - `just verify` (typecheck, lint, all tests, and both built tools piped together) before committing.
+- `just signoff` after every push to a pull request's branch, and before opening one. It runs `just verify` on a clean checkout of the pushed commit and records the result on GitHub as `verify-macos`, which `main` requires.
+  - The status belongs to that one commit, so another push needs another signoff.
+  - Never post `verify-macos` any other way. If signoff fails, fix the cause, push and run it again; if it can't run, tell the user.
+  - It runs the branch's code on this Mac, so for a pull request from a fork, ask the user first.
 - `just install` replaces the `ccgrep` and `ccrender` on the user's PATH, so run it only when asked.
 
 ## Organisation
