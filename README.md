@@ -30,6 +30,9 @@ just verify      # typecheck, lint and test
 just test since  # only tests whose name contains "since"
 ```
 
+A pull request needs `just verify` to pass on both Linux and macOS. CI runs it on Linux. A maintainer
+runs it on a Mac with `just signoff`, which records the result on the pushed commit.
+
 `just` lists the rest. Each tool has its own folder, which is also a Blood package. They share two
 more packages: `transcript` knows the format of a transcript, and `options` reads a command line.
 
