@@ -4,7 +4,8 @@ priv const HELP: str = r#"Usage: ccgrep [OPTIONS] PATTERN
        ccgrep [OPTIONS] --id ID | --session ID [PATTERN]
 
 Search Claude Code transcripts, from any directory. By default it searches what people and
-Claude wrote, in every project, and prints each matching message in full under a header:
+Claude wrote, in every project, and prints each matching message in full, oldest first, with
+the most recently active session last. Each message has a header:
 
   SESSION-ID  PROJECT  DATE TIME  TYPE  MESSAGE-ID
 
@@ -38,7 +39,9 @@ Output:
   -A, -B, -C NUM   Show NUM messages after, before or around each match
   --expand         Add what belongs with each match, of any type or time: the rest of the
                      reply, its tool calls and their results, or the call behind a result
-  -m NUM           Stop after NUM matching messages per session
+  --head NUM       Print only the first NUM matching messages, counted across all sessions
+  --tail NUM       Print only the last NUM matching messages, counted the same way
+  --reverse        Print newest first. --head and --tail then keep the opposite ends
   -o               Print only the matching text, as SESSION-ID:TYPE:MESSAGE-ID:TEXT
   -l               Print only the paths of matching transcripts
   -c               Print the number of matching messages per session
@@ -54,6 +57,7 @@ Examples:
   ccgrep -i 'rate limit' --since 1w
   ccgrep -d . -t tool-use 'git push'          Commands Claude ran in this project
   ccgrep -C1 -t default,tool-result 'ENOENT'  With the message either side
+  ccgrep --session 3f9a1c2e --tail 3          The last 3 messages of a session
   ccgrep --id 3f9a1c2e --json                 One message, as its original record
   ccgrep -o '.{0,80}deadlock.{0,80}'          Short excerpts from long messages
 "#

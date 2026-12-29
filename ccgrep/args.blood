@@ -1,5 +1,10 @@
 namespace ccgrep
 
+/// Which matches to print, of those in every session: all, or the first or last `n` with the
+/// oldest first.
+@derive(Copy)
+pub enum Limit { All, First { n: u64 }, Last { n: u64 } }
+
 /// The command line as given. Values that need the clock or the file system stay as text.
 pub struct Options {
     help: bool = false,
@@ -17,20 +22,21 @@ pub struct Options {
     style: Style = Style {},
     before: u64 = 0,
     after: u64 = 0,
-    max: Option<u64> = .None,
+    limit: Limit = .All,
+    reverse: bool = false,
     expand: bool = false,
 }
 
 @derive(Copy, Eq)
 priv enum Opt {
     Pattern, IgnoreCase, Fixed, Word, Types, TypesNot, Subagents, IncludeCurrent, Dir, Glob,
-    Session, Id, Since, Until, After, Before, Around, Max, Expand, OnlyMatching, Json, Paths, Count, Quiet,
+    Session, Id, Since, Until, After, Before, Around, Head, Tail, Reverse, Expand, OnlyMatching, Json, Paths, Count, Quiet,
     LineNumber, NoHeaders, Help,
     /// Accepted so habits from grep work; ccgrep already behaves this way.
     Habit,
 }
 
-priv const FLAGS: [options.Flag<Opt>; 31] = [
+priv const FLAGS: [options.Flag<Opt>; 33] = [
     options.Flag { opt: .Pattern, short: "e", long: "regexp", takes_value: true },
     options.Flag { opt: .IgnoreCase, short: "i", long: "ignore-case" },
     options.Flag { opt: .Fixed, short: "F", long: "fixed-strings" },
@@ -48,7 +54,9 @@ priv const FLAGS: [options.Flag<Opt>; 31] = [
     options.Flag { opt: .After, short: "A", long: "after-context", takes_value: true },
     options.Flag { opt: .Before, short: "B", long: "before-context", takes_value: true },
     options.Flag { opt: .Around, short: "C", long: "context", takes_value: true },
-    options.Flag { opt: .Max, short: "m", long: "max-count", takes_value: true },
+    options.Flag { opt: .Head, long: "head", takes_value: true },
+    options.Flag { opt: .Tail, long: "tail", takes_value: true },
+    options.Flag { opt: .Reverse, long: "reverse" },
     options.Flag { opt: .Expand, long: "expand" },
     options.Flag { opt: .OnlyMatching, short: "o", long: "only-matching" },
     options.Flag { opt: .Json, long: "json" },
@@ -78,6 +86,8 @@ priv struct Parser {
     o: Options = Options {},
     only: Option<KindSet> = .None,
     not: KindSet = KindSet {},
+    head: Option<u64> = .None,
+    tail: Option<u64> = .None,
     spans: bool = false,
     json: bool = false,
     paths: bool = false,
@@ -107,7 +117,9 @@ priv fn Parser.set(mut p: Parser, opt: Opt, move value: str, shown: str) fails {
             p.o.before = options.parse_count(value, shown)?
             p.o.after = p.o.before
         }
-        .Max => p.o.max = .Some(options.parse_count(value, shown)?),
+        .Head => p.head = .Some(options.parse_count(value, shown)?),
+        .Tail => p.tail = .Some(options.parse_count(value, shown)?),
+        .Reverse => p.o.reverse = true,
         .Expand => p.o.expand = true,
         .OnlyMatching => p.spans = true,
         .Json => p.json = true,
@@ -141,6 +153,10 @@ priv fn Parser.finish(move p: Parser, move positional: Vec<str>) -> Options fail
         p.o.include_current = true
     }
     if p.spans && p.json { fail options.Usage { message: "-o and --json can't be combined: --json prints whole records" } }
+    if p.head.is_some() && p.tail.is_some() { fail options.Usage { message: "--head and --tail can't be combined" } }
+    // They're the ends of the output, so --reverse swaps which matches those are.
+    if p.head is .Some(n) { p.o.limit = if p.o.reverse { .Last { n } } else { .First { n } } }
+    if p.tail is .Some(n) { p.o.limit = if p.o.reverse { .First { n } } else { .Last { n } } }
     p.o.kinds = (p.only ?? (if by_id { KindSet.all() } else { KindSet.chat() })).minus(p.not)
     if p.o.kinds.is_empty() { fail options.Usage { message: "-T removed every type; nothing is left to search" } }
     p.o.style.mode = if p.quiet { .Quiet } else if p.paths { .Paths } else if p.counts { .Counts } else if p.json { .Json } else if p.spans { .OnlyMatching } else { .Messages }
