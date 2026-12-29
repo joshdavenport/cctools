@@ -11,7 +11,8 @@ ccrender --color always session.jsonl | less -R    # page through it
 ```
 
 On macOS, ccgrep sees that ccrender is reading and sends it JSONL. On other systems, add `--json`
-to the ccgrep command. The [ccgrep README](../ccgrep/README.md#reading-the-results) has more examples.
+to the ccgrep command. What `ccgrep --reverse` finds stays newest first, but each reply still reads
+from start to end. The [ccgrep README](../ccgrep/README.md#reading-the-results) has more examples.
 
 From a file, ccrender shows what you and Claude wrote. From standard input it shows everything it's
 given, so choose with ccgrep's `-t`. `--show` changes either. `ccrender --help` describes the options.

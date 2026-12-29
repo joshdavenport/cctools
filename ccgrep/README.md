@@ -24,6 +24,15 @@ ccgrep --id 3f9a1c2e --expand
 ccgrep --session 3f9a1c2e -t default,tool-use
 ```
 
+Results read like a conversation: oldest first, with the most recently active session last. `--head`
+and `--tail` keep the matches at one end, and `--reverse` prints newest first:
+
+```sh
+ccgrep --session 3f9a1c2e --tail 3            # the last 3 messages
+ccgrep --session 3f9a1c2e --tail 3 --reverse  # the first 3, newest of them first
+ccgrep -i 'rate limit' --reverse --head 5     # the last 5 matches, newest first
+```
+
 ## Reading the results
 
 Pipe into [ccrender](../ccrender/README.md) for formatted text, highlighted code, and tool results
@@ -34,7 +43,7 @@ ccgrep --id 3f9a1c2e --expand | ccrender                               # one mes
 ccgrep --session 3f9a1c2e | ccrender                                   # a conversation
 ccgrep --session 3f9a1c2e -t default,tool-use,tool-result | ccrender   # with tool calls and results
 ccgrep --session 3f9a1c2e -t tool-use | ccrender                       # only the tool calls
-ccgrep --session 3f9a1c2e -t system -m1 | ccrender                     # the system prompt
+ccgrep --session 3f9a1c2e -t system | ccrender                         # the system prompt
 ccgrep -d . -lw 'test|lint' | xargs ccrender                           # every session here that mentions either
 ```
 
@@ -45,8 +54,10 @@ elsewhere, except with `-l`.
 
 `ccgrep --help` describes the options. The main differences:
 
-- The unit is a message, not a line. Matching, `-A`/`-B`/`-C`, `-m` and `-c` all count messages.
+- The unit is a message, not a line. Matching, `-A`/`-B`/`-C` and `-c` all count messages.
+- `--head` and `--tail` replace `-m`, and count across all sessions instead of in each.
 - Only text that people and Claude wrote is searched, unless `-t` says otherwise.
+- A system prompt is found again only if it changed. Claude Code writes it several times per session.
 - Subagents and the session running the command are skipped, unless asked for.
 - A mistyped filter exits 2 instead of looking like "no matches".
 

@@ -12,8 +12,10 @@ pub enum Want {
     Raw,
 }
 
+/// How much to take from one transcript. The first `skip` matches are passed over, and at most
+/// `take` of the rest are kept.
 @derive(Copy)
-pub struct Reach { before: u64 = 0, after: u64 = 0, max: Option<u64> = .None, expand: bool = false, want: Want = .Text }
+pub struct Reach { before: u64 = 0, after: u64 = 0, skip: u64 = 0, take: u64 = std.u64.MAX, expand: bool = false, want: Want = .Text }
 
 /// One message to print: a match, or context around one.
 pub struct Hit {
@@ -40,14 +42,24 @@ priv struct Row { from: u64, to: u64, matched: bool, gap: bool = false, related:
 pub fn search(d: [u8], query: Query, sel: Selection, reach: Reach) -> Option<Found> {
     let text = std.bytes.Bytes.new()
     let rows = []
+    // The last system prompt found. Claude Code writes it again whenever a session starts or
+    // resumes, and a copy that says the same is passed over.
+    let prompt = std.bytes.Bytes.new()
+    let skipped = 0
     let at = 0
-    while at < d.len() && rows.len() < (reach.max ?? std.u64.MAX) {
+    while at < d.len() && rows.len() < reach.take {
         let candidate = query.next_candidate(d, at)
         if candidate >= d.len() { break }
         let row = row_at(d, candidate)
         at = row.to + 1
         let .Some(m) = read_message(d[row.from..row.to], sel, mut text) else { continue }
-        if query.matches(m, text.view_of()) { rows.push(row) }
+        if !query.matches(m, text.view_of()) { continue }
+        if m.kind == .System && query.ids.is_empty() {
+            if text.view_of() == prompt.view_of() { continue }
+            prompt.clear()
+            prompt.push_bytes(text.view_of())
+        }
+        if skipped < reach.skip { skipped += 1 } else { rows.push(row) }
     }
     if rows.is_empty() { return .None }
     let matches = rows.len()
@@ -79,6 +91,18 @@ pub fn search(d: [u8], query: Query, sel: Selection, reach: Reach) -> Option<Fou
         }
     }
     .Some(Found { matches, last_active: last_active(d), hits: move hits })
+}
+
+/// Puts the newest message first.
+pub fn Found.reverse(mut f: Found) {
+    f.hits.reverse()
+    // A gap is marked on whichever of its two messages is printed second, and that's now the older.
+    let gap = false
+    for h in mut f.hits {
+        let before_newer = h.gap
+        h.gap = gap
+        gap = before_newer
+    }
 }
 
 priv fn row_at(d: [u8], inside: u64) -> Row {

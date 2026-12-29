@@ -45,18 +45,22 @@ priv fn run_search(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     let current = if o.include_current || !o.sessions.is_empty() { "" } else { std.sys.Env.var("CLAUDE_CODE_SESSION_ID") ?? "" }
     let searched = [t.clone() for t in transcripts if t.session != current]
     let style = resolve_style(o)
-    let answer = search_all(searched, query, sel, reach_for(o, style))
+    let answer = search_within(o.limit, searched, query, sel, reach_for(o, style))
     // The shell may only now have started ccrender. Asking again is cheaper than waiting for it.
     if style.mode == .Messages && !answer.found.is_empty() {
         style = resolve_style(o)
-        if style.mode == .Json { answer = search_all(searched, query, sel, reach_for(o, style)) }
+        if style.mode == .Json { answer = search_within(o.limit, searched, query, sel, reach_for(o, style)) }
     }
-    let Results { found: results, unreadable: unread } = move answer
+    let Results { found: results, unreadable: unread, matches } = move answer
     unreadable.append_move(move unread)
+    if o.reverse {
+        results.reverse()
+        for r in mut results { r.found.reverse() }
+    }
     for path in unreadable { std.sys.Stdio.eprintln("ccgrep: can't read $path") }
-    if results.is_empty() {
+    if matches == 0 {
         let own = [t.clone() for t in transcripts if t.session == current]
-        if !search_all(own, query, sel, Reach { want: .Count, max: .Some(1) }).found.is_empty() {
+        if !search_all(own, query, sel, Reach { want: .Count, take: 1 }).found.is_empty() {
             std.sys.Stdio.eprintln("ccgrep: only the current session matched, and it is skipped by default; use --include-current to search it")
         } else if !o.how.fixed && o.patterns.any({ p => p.contains("\\|") }) {
             // GNU grep reads that as alternation, so an agent may expect it here.
@@ -91,7 +95,7 @@ priv fn reach_for(o: Options, style: Style) -> Reach {
         .OnlyMatching => .Spans,
         .Messages => if style.color { .Spans } else { .Text },
     }
-    Reach { before: o.before, after: o.after, max: o.max, expand: o.expand && style.mode != .OnlyMatching, want }
+    Reach { before: o.before, after: o.after, expand: o.expand && style.mode != .OnlyMatching, want }
 }
 
 priv fn compile(o: Options) -> Query fails { options.Usage } {
@@ -106,7 +110,7 @@ priv struct Holders { found: Vec<Transcript> = [], unreadable: Vec<str> = [] }
 /// mistake to report, whatever the pattern, types and times say.
 priv fn find_ids(transcripts: Vec<Transcript>, ids: Vec<str>) -> Holders needs { std.sys.Fs, std.tasks.Tasks } fails { options.Usage } {
     let query = compile(Options { patterns: [""], kinds: KindSet.all(), ids: ids.clone() })?
-    let Results { found, unreadable } = search_all(transcripts, query, Selection { kinds: KindSet.all() }, Reach {})
+    let Results { found, unreadable, .. } = search_all(transcripts, query, Selection { kinds: KindSet.all() }, Reach {})
     // A set, because a forked session may repeat a message under the same ID.
     let named = std.Set.new<str>()
     for r in found {
@@ -125,26 +129,62 @@ priv fn find_ids(transcripts: Vec<Transcript>, ids: Vec<str>) -> Holders needs {
     Holders { found: [r.source.clone() for r in found], unreadable: move unreadable }
 }
 
-priv struct Results { found: Vec<Searched> = [], unreadable: Vec<str> = [] }
+/// From [[search_within]], `matches` also counts those that the limit left out of `found`.
+priv struct Results { found: Vec<Searched> = [], unreadable: Vec<str> = [], matches: u64 = 0 }
+
+/// A transcript to search, and how much to take from it.
+priv struct Job { source: Transcript, reach: Reach }
 
 priv enum Outcome { Matched { found: Found }, Nothing, Unreadable }
 
-/// Searches every transcript in parallel. Most recently active first, then by path.
+/// Searches every transcript, taking as much from each.
 priv fn search_all(transcripts: Vec<Transcript>, query: Query, sel: Selection, reach: Reach) -> Results needs { std.sys.Fs, std.tasks.Tasks } {
-    let outcomes = std.tasks.par_map_dynamic(transcripts.view_of(), 1) { t => search_file(t.path, query, sel, reach) }
+    search_each([Job { source: t.clone(), reach } for t in transcripts], query, sel)
+}
+
+/// As [[search_all]], but only what `limit` allows.
+priv fn search_within(limit: Limit, transcripts: Vec<Transcript>, query: Query, sel: Selection, reach: Reach) -> Results needs { std.sys.Fs, std.tasks.Tasks } {
+    if limit is .All { return search_all(transcripts, query, sel, reach) }
+    // Which matches come first or last depends on every session, so they're counted before any is kept.
+    let Results { found: counted, unreadable, matches } = search_all(transcripts, query, sel, Reach { want: .Count })
+    let (from, to): (u64, u64) = match limit {
+        .All => (0, matches),
+        .First { n } => (0, std.num.min(n, matches)),
+        .Last { n } => (matches - std.num.min(n, matches), matches),
+    }
+    let jobs = []
+    let at = 0
+    for r in counted {
+        let end = at + r.found.matches
+        let first = std.num.max(from, at)
+        let last = std.num.min(to, end)
+        if first < last { jobs.push(Job { source: r.source.clone(), reach: Reach { skip: first - at, take: last - first, ..reach } }) }
+        at = end
+    }
+    let kept = search_each(jobs, query, sel)
+    unreadable.append_move(move kept.unreadable)
+    Results { found: move kept.found, unreadable: move unreadable, matches }
+}
+
+/// Searches in parallel. Most recently active last, as in a conversation; ties go by path.
+priv fn search_each(jobs: Vec<Job>, query: Query, sel: Selection) -> Results needs { std.sys.Fs, std.tasks.Tasks } {
+    let outcomes = std.tasks.par_map_dynamic(jobs.view_of(), 1) { j => search_file(j.source.path, query, sel, j.reach) }
     let out = Results {}
     let i = 0
     for outcome in move outcomes {
         match move outcome {
-            .Matched { found } => out.found.push(Searched { source: transcripts[i].clone(), found: move found }),
+            .Matched { found } => {
+                out.matches += found.matches
+                out.found.push(Searched { source: jobs[i].source.clone(), found: move found })
+            }
             .Nothing => (),
-            .Unreadable => out.unreadable.push(transcripts[i].path.clone()),
+            .Unreadable => out.unreadable.push(jobs[i].source.path.clone()),
         }
         i += 1
     }
     out.found.sort_by { (a: Searched, b: Searched) -> Ordering =>
-        let newest = b.found.last_active.cmp(a.found.last_active)
-        if newest is .Equal { a.source.path.cmp(b.source.path) } else { newest }
+        let oldest = a.found.last_active.cmp(b.found.last_active)
+        if oldest is .Equal { a.source.path.cmp(b.source.path) } else { oldest }
     }
     out
 }

@@ -113,6 +113,27 @@ test "-t replaces the types searched and -T removes from them" {
     }
 }
 
+/// The system prompt, which Claude Code writes again whenever a session starts or resumes.
+fn prompt(id: str, ts: str, text: str) -> str {
+    with_id(id, rec(ts, "\"type\":\"attachment\",\"attachment\":{\"type\":\"prompt_snapshot\",\"systemPrompt\":[\"$text\"]}"))
+}
+
+test "a system prompt is found again only if it changed" {
+    provide { TestHost } {
+        put("$PROJ/$S1.jsonl", [
+            prompt(M1, "2026-12-01T09:00:00.000Z", "be brief"),
+            prompt(M2, "2026-12-01T09:00:01.000Z", "be brief"),
+            human("2026-12-01T09:01:00.000Z", "again"),
+            human("2026-12-01T09:02:00.000Z", "again"),
+            prompt(M3, "2026-12-01T09:03:00.000Z", "be thorough"),
+        ])?
+        assert ran(["-h", "--session", S1, "-t", "system"])?.out == "be brief\nbe thorough\n"
+        assert ran(["-h", "--session", S1, "-t", "system,user", "--tail", "4"])?.out == "be brief\nagain\nagain\nbe thorough\n"
+        // Each copy can still be asked for by its ID.
+        assert ran(["-h", "--id", M1, "--id", M2])?.out == "be brief\nbe brief\n"
+    }
+}
+
 test "tool input matches across the key and its value" {
     provide { TestHost } {
         put_every_kind()?
@@ -204,10 +225,10 @@ layer East: std.sys.Clock {
     fn sleep(_d: std.time.Duration) { () }
 }
 
-test "most recently active session first, oldest message first within it" {
+test "oldest first: the most recently active session last, and its newest message at the end" {
     provide { TestHost } {
         put_sessions()?
-        assert ran(["-h", "needle"])?.out == "needle E\nneedle F\nneedle A\nneedle B\nneedle C, needle D\n"
+        assert ran(["-h", "needle"])?.out == "needle A\nneedle B\nneedle C, needle D\nneedle F\nneedle E\n"
     }
 }
 
@@ -215,7 +236,7 @@ test "headers show the real project directory and local time" {
     provide { Machine, East, StdoutReader.Pager } {
         put_sessions()?
         let out = ran(["needle [EF]"])?.out
-        assert out == "$S2  ~/src/app/.wt/x  2026-12-21 01:30  user\nneedle E\n$S3  /opt/tool  2026-12-10 14:00  user\nneedle F\n"
+        assert out == "$S3  /opt/tool  2026-12-10 14:00  user\nneedle F\n$S2  ~/src/app/.wt/x  2026-12-21 01:30  user\nneedle E\n"
     }
 }
 
@@ -226,20 +247,65 @@ test "context counts selected messages and marks gaps like grep" {
         assert only.out == "one\nneedle A\ntwo\nthree\nneedle B\nfour\n"
         assert ran(["-h", "-A", "1", "--session", S1, "needle [AC]"])?.out == "needle A\ntwo\n--\nneedle C, needle D\n"
         assert ran(["-h", "-B1", "--session", S1, "needle"])?.out == "one\nneedle A\n--\nthree\nneedle B\nfour\nneedle C, needle D\n"
-        assert ran(["-h", "-B1", "needle [EA]"])?.out == "needle E\n--\none\nneedle A\n"
+        assert ran(["-h", "-B1", "needle [EA]"])?.out == "one\nneedle A\n--\nneedle E\n"
         // Asked for but empty: a lone message still separates from the next session's.
         put("$PROJ/lone.jsonl", [human("2026-12-02T09:00:00.000Z", "needle A")])?
-        assert ran(["-h", "-C1", "-m1", "needle [AE]"])?.out == "needle E\n--\nneedle A\n--\none\nneedle A\ntwo\n"
+        assert ran(["-h", "-C1", "needle [AE]"])?.out == "one\nneedle A\ntwo\n--\nneedle A\n--\nneedle E\n"
         std.sys.Fs.remove("$PROJ/lone.jsonl")?
         assert ran(["-B1", "needle A"])?.out == "$S1  ~/src/app  2026-12-01 09:00  user  (context)\none\n$S1  ~/src/app  2026-12-01 09:01  assistant\nneedle A\n"
     }
 }
 
-test "-m limits matches per session and keeps context after the last" {
+test "--head and --tail keep the matches at one end of the output, across sessions" {
     provide { TestHost } {
         put_sessions()?
-        assert ran(["-h", "-m1", "needle"])?.out == "needle E\nneedle F\nneedle A\n"
-        assert ran(["-h", "-m1", "-A1", "--session", S1, "needle"])?.out == "needle A\ntwo\n"
+        assert ran(["-h", "--head", "2", "needle"])?.out == "needle A\nneedle B\n"
+        assert ran(["-h", "--head", "4", "needle"])?.out == "needle A\nneedle B\nneedle C, needle D\nneedle F\n"
+        assert ran(["-h", "--tail", "3", "needle"])?.out == "needle C, needle D\nneedle F\nneedle E\n"
+        assert ran(["-h", "--tail=2", "--session", S1])?.out == "four\nneedle C, needle D\n"
+        assert ran(["-h", "--tail", "99", "needle [EF]"])?.out == "needle F\nneedle E\n"
+        assert ran(["-c", "--tail", "3", "needle"])?.out == "$S1:1\n$S3:1\n$S2:1\n"
+        // Something matched, so showing none of it isn't "no matches".
+        let none = ran(["--tail", "0", "needle"])?
+        assert none.out == "" && none.err == "" && none.code == 0
+    }
+}
+
+test "--head and --tail count matches, not what comes with them" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "--head", "1", "-A1", "needle"])?.out == "needle A\ntwo\n"
+        assert ran(["-h", "--tail", "1", "-B1", "--session", S1, "needle"])?.out == "four\nneedle C, needle D\n"
+        assert ran(["-n", "--tail", "1", "--session", S1, "needle"])?.out == "$S1  ~/src/app  2026-12-01 09:07  assistant  line 8\nneedle C, needle D\n"
+    }
+}
+
+test "--reverse prints newest first, and swaps which matches --head and --tail keep" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "--reverse", "needle"])?.out == "needle E\nneedle F\nneedle C, needle D\nneedle B\nneedle A\n"
+        assert ran(["-h", "--reverse", "--head", "3", "needle"])?.out == "needle E\nneedle F\nneedle C, needle D\n"
+        assert ran(["-h", "--reverse", "--tail", "2", "needle"])?.out == "needle B\nneedle A\n"
+        assert ran(["-c", "--reverse", "needle [ABF]"])?.out == "$S3:1\n$S1:2\n"
+        assert ran(["--json", "--reverse", "--head=1", "--session", S1, "-B1", "needle"])?.out == "${said("2026-12-01T09:07:00.000Z", "needle C, needle D")}${said("2026-12-01T09:06:00.000Z", "four")}"
+    }
+}
+
+test "--reverse keeps the marks between messages that were apart" {
+    provide { TestHost } {
+        put_sessions()?
+        assert ran(["-h", "--reverse", "-A1", "--session", S1, "needle [AC]"])?.out == "needle C, needle D\n--\ntwo\nneedle A\n"
+        assert ran(["-h", "--reverse", "-B1", "needle [EA]"])?.out == "needle E\n--\nneedle A\none\n"
+    }
+}
+
+test "--head and --tail can't be combined, and need a number" {
+    provide { TestHost } {
+        put_sessions()?
+        let both = ran(["--head", "1", "--tail", "1", "needle"])?
+        assert both.code == 2
+        assert both.err == "ccgrep: --head and --tail can't be combined\n"
+        assert ran(["--tail", "few", "needle"])?.err == "ccgrep: option '--tail' needs a number, not 'few'\n"
     }
 }
 
@@ -265,8 +331,8 @@ test "--json prints the original records, context included" {
 test "-l, -c, -q and -n" {
     provide { TestHost } {
         put_sessions()?
-        assert ran(["-l", "needle [AF]"])?.out == "/home/jo/.claude/projects/-opt-tool/$S3.jsonl\n$PROJ/$S1.jsonl\n"
-        assert ran(["-c", "needle [ABF]"])?.out == "$S3:1\n$S1:2\n"
+        assert ran(["-l", "needle [AF]"])?.out == "$PROJ/$S1.jsonl\n/home/jo/.claude/projects/-opt-tool/$S3.jsonl\n"
+        assert ran(["-c", "needle [ABF]"])?.out == "$S1:2\n$S3:1\n"
         let quiet = ran(["-q", "needle"])?
         assert quiet.out == "" && quiet.code == 0
         assert ran(["-q", "zzz"])?.code == 1
@@ -278,7 +344,7 @@ test "--subagents adds subagent transcripts" {
     provide { TestHost } {
         put_sessions()?
         assert ran(["for the"])?.code == 1
-        assert ran(["--subagents", "-c", "needle [Af]"])?.out == "$S1:1\n$S1/agent-a1:1\n"
+        assert ran(["--subagents", "-c", "needle [Af]"])?.out == "$S1/agent-a1:1\n$S1:1\n"
         assert ran(["--session", "$S1/agent-a1", "-h", "needle"])?.out == "needle for the subagent\n"
     }
 }
@@ -288,7 +354,7 @@ test "the current session is skipped unless asked for" {
         put_sessions()?
         std.sys.Env.Test.set("CLAUDE_CODE_SESSION_ID", S2)
         assert ran(["-h", "needle [EF]"])?.out == "needle F\n"
-        assert ran(["-h", "--include-current", "needle [EF]"])?.out == "needle E\nneedle F\n"
+        assert ran(["-h", "--include-current", "needle [EF]"])?.out == "needle F\nneedle E\n"
         assert ran(["-h", "--session", "2222222", "needle"])?.out == "needle E\n"
         let r = ran(["needle E"])?
         assert r.code == 1
@@ -300,11 +366,11 @@ test "the current session is skipped unless asked for" {
 test "-d takes a directory, -g a glob on any part of the path" {
     provide { TestHost } {
         put_sessions()?
-        assert ran(["-h", "-d", "/home/jo/src/app", "-m1", "needle"])?.out == "needle A\n"
-        assert ran(["-h", "-d", "/opt/tool", "-d", "/home/jo/src/app/.wt/x/", "needle"])?.out == "needle E\nneedle F\n"
-        assert ran(["-h", "-g", "app", "-m1", "needle"])?.out == "needle E\nneedle A\n"
+        assert ran(["-h", "-d", "/home/jo/src/app", "needle [AEF]"])?.out == "needle A\n"
+        assert ran(["-h", "-d", "/opt/tool", "-d", "/home/jo/src/app/.wt/x/", "needle"])?.out == "needle F\nneedle E\n"
+        assert ran(["-h", "-g", "app", "needle [AEF]"])?.out == "needle A\nneedle E\n"
         assert ran(["-h", "-g", "t?*l", "needle"])?.out == "needle F\n"
-        assert ran(["-h", "-g", "j?/src/app", "-m1", "needle"])?.out == "needle E\nneedle A\n"
+        assert ran(["-h", "-g", "j?/src/app", "needle [AEF]"])?.out == "needle A\nneedle E\n"
         assert ran(["-h", "-g", "[!a-n]pt/**", "needle"])?.out == "needle F\n"
         let dir = ran(["-d", "/opt/nothing", "needle"])?
         assert dir.code == 2
@@ -359,7 +425,7 @@ test "--id prints one message, whatever its type or session" {
         assert ran(["--id", M1])?.out == "$S1  ~/src/app  2026-12-01 09:00  user  3f9a1c2e\none\n"
         assert ran(["--id=3f9a1c2e-1", "-h"])?.out == "one\n"
         assert ran(["--id", "b0", "-h"])?.out == "Bash\ncommand: ls\nuuid: 3f9a1c2e-1\n"
-        assert ran(["--id", "b0", "--id", M1, "-h"])?.out == "Bash\ncommand: ls\nuuid: 3f9a1c2e-1\none\n"
+        assert ran(["--id", "b0", "--id", M1, "-h"])?.out == "one\nBash\ncommand: ls\nuuid: 3f9a1c2e-1\n"
         assert ran(["--id", M1, "--json"])?.out == with_id(M1, human("2026-12-01T09:00:00.000Z", "one"))
         assert ran(["--id", M1, "-h", "-A1"])?.out.starts_with("one\ntwo")
     }
@@ -459,7 +525,7 @@ test "--expand leaves counts and limits to the matches, and repeats nothing" {
     provide { TestHost } {
         put("$PROJ/$S1.jsonl", tool_reply())?
         assert ran(["-hc", "--expand", "both|done"])?.out == "2\n"
-        assert ran(["-h", "-m1", "--expand", "both|done"])?.out == "running both\nBash\ncommand: ls\nlisting\nBash\ncommand: shot\n"
+        assert ran(["-h", "--head=1", "--expand", "both|done"])?.out == "running both\nBash\ncommand: ls\nlisting\nBash\ncommand: shot\n"
         assert ran(["-h", "--expand", "-B1", "-t", "all", "listing"])?.out == "Bash\ncommand: ls\nlisting\n"
         assert ran(["-h", "--expand", "-A1", "both"])?.out == "running both\nBash\ncommand: ls\nlisting\nBash\ncommand: shot\nall done\n"
         assert ran(["-o", "-h", "--expand", "both"])?.out == "both\n"
@@ -503,7 +569,7 @@ test "--since and --until bound each message in local time" {
         assert ran(["-h", "--until", "2026-12-01 11:05", "--session", S1, "needle"])?.out == "needle A\nneedle B\n"
         assert ran(["-h", "--since", "2026-12-01T09:05:00Z", "--until", "2026-12-01T09:05:00Z", "needle"])?.out == "needle B\n"
         assert ran(["-h", "--since", "2026-12-21", "needle"])?.out == "needle E\n"
-        assert ran(["-h", "--until", "2026-12-20", "-m1", "needle"])?.out == "needle F\nneedle A\n"
+        assert ran(["-h", "--until", "2026-12-20", "needle [AEF]"])?.out == "needle A\nneedle F\n"
         assert ran(["-h", "--since", "2d", "needle"])?.out == "needle E\n"
         assert ran(["-h", "-C5", "--since", "2026-12-01T11:06", "--session", S1, "needle"])?.out == "four\nneedle C, needle D\n"
         let bad = ran(["--since", "last week", "needle"])?
