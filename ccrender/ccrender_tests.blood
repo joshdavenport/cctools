@@ -102,6 +102,85 @@ You  14:06  c0ffee00
     }
 }
 
+/// The records of `text` from last to first, as `ccgrep --reverse` prints them.
+fn newest_first(text: str) -> str {
+    let lines = text.lines()
+    lines.reverse()
+    "${std.text.join(lines, "\n")}\n"
+}
+
+test "newest first stays so, with each reply still in reading order and results under their calls" {
+    provide { TestHost } {
+        let text = human(M1, "2026-12-20T14:02:00.000Z", "test it")
+        text.push(said("msg_1", M2, "2026-12-20T14:03:00.000Z", "Running the tests."))
+        text.push(part("msg_1", "aaaaaaaa-1", "2026-12-20T14:04:00.000Z", r#"{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"just test"}}"#))
+        text.push(rec("aaaaaaaa-2", "2026-12-20T14:05:00.000Z", r#""type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"ok"}]}"#))
+        text.push(human(M3, "2026-12-20T14:06:00.000Z", "thanks"))
+        assert piped(newest_first(text))? == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+You  14:06  c0ffee00
+  thanks
+
+Claude  14:03  b01d77aa  opus-5-6  212k tokens
+  Running the tests.
+
+  $ just test
+  │ ok
+
+You  14:02  3f9a1c2e
+  test it
+"#
+    }
+}
+
+test "records without a time don't make a transcript look newest first" {
+    provide { TestHost } {
+        let reply = "${said("msg_1", M1, "2026-12-20T14:03:00.000Z", "One.")}${said("msg_1", M2, "2026-12-20T14:04:00.000Z", "Two.")}"
+        let untimed = "{\"type\":\"last-prompt\",\"lastPrompt\":\"go\",\"sessionId\":\"$S1\"}\n"
+        assert piped("$reply$untimed")?.ends_with("  One.\n\n  Two.\n")
+        assert piped("$untimed$reply")?.ends_with("  One.\n\n  Two.\n")
+    }
+}
+
+/// `record`, written straight after the record called `parent`.
+fn after(parent: str, record: str) -> str { record.replace("\"isSidechain\":false", "\"isSidechain\":false,\"parentUuid\":\"$parent\"") }
+
+test "records name the one before them, which tells the order when times can't" {
+    provide { TestHost } {
+        let t = "2026-12-20T14:03:00.000Z"
+        let reply = "${said("msg_1", M1, t, "One.")}${after(M1, said("msg_1", M2, t, "Two."))}"
+        assert piped(newest_first(reply))?.ends_with("  One.\n\n  Two.\n")
+        // The second was stamped before the first.
+        let early = "${said("msg_1", M1, t, "One.")}${after(M1, said("msg_1", M2, "2026-12-20T14:02:59.000Z", "Two."))}"
+        assert piped(early)?.ends_with("  One.\n\n  Two.\n")
+        // A fork repeats what it was forked from, so the end of one session can name a record in the next.
+        let fork = "${human(M1, t, "go")}$reply".replace(S1, S2)
+        assert piped("${after(M1, said("msg_1", M2, t, "Two."))}$fork")?.ends_with("  One.\n\n  Two.\n")
+    }
+}
+
+test "newest first is noticed without any tool calls, and sessions stay in input order" {
+    provide { TestHost } {
+        let older = human(M3, "2026-12-05T09:00:00.000Z", "hello").replace(S1, S2)
+        let reply = "${said("msg_1", M1, "2026-12-20T14:03:00.000Z", "One.")}${said("msg_1", M2, "2026-12-20T14:04:00.000Z", "Two.")}"
+        std.sys.Stdio.Capture.feed_text(newest_first("$older$reply"))
+        assert ran(["--width=60", "--fields=none"])?.out == r#"━━ ~/src/app · 20 Dec 2026 · session 11111111 ━━━━━━━━━━━━━━
+
+Claude
+  One.
+
+  Two.
+
+━━ ~/src/app · 5 Dec 2026 · session 22222222 ━━━━━━━━━━━━━━━
+
+You
+  hello
+"#
+        std.sys.Stdio.Capture.feed_text(newest_first(reply))
+        assert ran(["--width=60", "--fields=none", "--no-group"])?.out.ends_with("Claude\n  Two.\n\nClaude\n  One.\n")
+    }
+}
+
 test "a new title bar whenever the session changes, in input order" {
     provide { TestHost } {
         let one = human(M1, "2026-12-20T14:02:00.000Z", "one")

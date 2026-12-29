@@ -64,6 +64,9 @@ pub fn Record.content(r: Record) -> Content fails { std.json.Bad } {
 /// The ID of its session. Like the other details below, it's looked up when asked for.
 pub fn Record.session(r: Record) -> str fails { std.json.Bad } { std.json.Cursor.new(r.line).str_or("sessionId", "")? }
 
+/// The ID of the record it was written after. Fails for the first, which has none.
+pub fn Record.parent(r: Record) -> str fails { std.json.Bad } { std.json.Cursor.new(r.line).str_or("parentUuid", "")? }
+
 /// The directory Claude Code was working in.
 pub fn Record.directory(r: Record) -> str fails { std.json.Bad } { std.json.Cursor.new(r.line).str_or("cwd", "")? }
 

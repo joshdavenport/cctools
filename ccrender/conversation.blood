@@ -79,14 +79,79 @@ pub struct NotJsonl { line: u64 }
 
 /// Adds the messages of one file, or of standard input.
 pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
+    let lines = lines_of(data)?
     // The same file given twice is shown twice.
     c.forget()
+    if !c.group || !is_newest_first(data, lines) {
+        c.add_lines(data, lines)
+        return
+    }
+    // The parts of a reply only join up in the order they were written, so that's how they're read.
+    let turned = Conversation { show: c.show.clone(), group: true, options: c.options.clone() }
+    lines.reverse()
+    turned.add_lines(data, lines)
+    for session in mut turned.sessions { session.messages.reverse() }
+    turned.sessions.reverse()
+    c.sessions.append_move(move turned.sessions)
+}
+
+priv fn Conversation.add_lines(mut c: Conversation, data: [u8], lines: Vec<Line>) {
+    for line in lines {
+        // Whatever follows something of a shape we don't know is left out, up to the end of its record.
+        try { c.add_record(transcript.Record.read(data[line.from..line.to])?)? } catch { std.json.Bad { .. } => continue }
+    }
+}
+
+/// Whether the records run from newest to oldest, as `ccgrep --reverse` prints them.
+priv fn is_newest_first(data: [u8], lines: Vec<Line>) -> bool {
+    // The order of sessions says nothing, so records are only compared within one.
+    let first = Origin {}
+    let last = ""
+    let ids = std.Set.new<str>()
+    let parents = std.Set.new<str>()
+    for line in lines {
+        let next = origin_of(data[line.from..line.to])
+        if next.ts.is_empty() { continue }
+        if first.ts.is_empty() || next.session != first.session || next.subagent != first.subagent {
+            if first.ts != last { break }
+            ids.clear()
+            parents.clear()
+            first = next.clone()
+        }
+        if parents.contains(next.id) { return true }
+        if ids.contains(next.parent) { return false }
+        if !next.id.is_empty() { ids.insert(next.id.clone()) }
+        if !next.parent.is_empty() { parents.insert(next.parent.clone()) }
+        last = next.ts.clone()
+    }
+    // No record was found with the one before it. Times come second because they can tie, or be
+    // slightly out of order.
+    first.ts > last
+}
+
+/// Where a record belongs: its transcript, its time, and the record it was written after.
+priv struct Origin { session: str = "", subagent: str = "", ts: str = "", id: str = "", parent: str = "" }
+
+priv fn origin_of(line: [u8]) -> Origin {
+    try {
+        let r = transcript.Record.read(line)?
+        Origin { session: r.session()?, subagent: r.subagent()?, ts: r.ts.clone(), id: r.id.clone(), parent: r.parent() ?? "" }
+    } catch { std.json.Bad { .. } => Origin {} }
+}
+
+/// Where a record is in the input.
+@derive(Copy)
+priv struct Line { from: u64, to: u64 }
+
+priv fn lines_of(data: [u8]) -> Vec<Line> fails { NotJsonl } {
+    let lines = []
     let end = data.trim_ascii_end().len()
     let at = 0
     let number = 0u64
     while at < end {
         let to = std.bytes.find_byte(data, at, end, '\n')
-        let line = data[at..to].trim_ascii()
+        let from = at
+        let line = data[from..to].trim_ascii()
         at = to + 1
         number += 1
         if line.is_empty() { continue }
@@ -95,10 +160,9 @@ pub fn Conversation.add(mut c: Conversation, data: [u8]) fails { NotJsonl } {
             if at > end && line[0] == '{' && (line.len() == 1 || line[1] == '"') { break }
             fail NotJsonl { line: number }
         }
-        // Whatever follows something of a shape we don't know is left out, up to the end of its record.
-        let record = try { transcript.Record.read(line)? } catch { std.json.Bad { .. } => continue }
-        try { c.add_record(record)? } catch { std.json.Bad { .. } => continue }
+        lines.push(Line { from, to })
     }
+    lines
 }
 
 priv fn is_object(line: [u8]) -> bool {
